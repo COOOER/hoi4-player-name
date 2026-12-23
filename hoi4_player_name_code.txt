@@ -18,6 +18,12 @@
  *   0x213630  save-settings callback: refresh our file before saving.
  *   0x254fec0 settings string writer: skip token 0x280e (lastplayer) so the
  *             name is no longer written into settings.txt.
+ *   0x1d7d2f0 multiplayer view OnShow: refresh model+0x1b0 from our saved
+ *             name before the "playername" editbox is populated.
+ *   0x1d7d5b0 multiplayer view update: read the "playername" editbox every
+ *             frame and commit changes immediately to model+0x1b0, app+0x1a0
+ *             and our file, so returning to the main menu no longer needs a
+ *             host/exit cycle to make the new name stick.
  *
  * No CRT dependency; imports only KERNEL32.dll.
  */
@@ -52,6 +58,11 @@ typedef unsigned long long SIZE_T;
 #define IMAGE_BASE_RVA_SAVE_SETTINGS 0x213630u
 #define IMAGE_BASE_RVA_STRING_WRITER 0x254fec0u
 #define IMAGE_BASE_RVA_STD_STRING_ASSIGN 0x12b670u
+#define IMAGE_BASE_RVA_VIEW_SHOW 0x1d7d2f0u
+#define IMAGE_BASE_RVA_VIEW_UPDATE 0x1d7d5b0u
+#define IMAGE_BASE_RVA_READ_PLAYERNAME 0x1d7c560u
+#define IMAGE_BASE_RVA_FREE_STRING 0x25aa738u
+#define IMAGE_BASE_RVA_APP_SLOT 0x33ee1f8u
 
 #define TOKEN_LASTPLAYER 0x280eu
 #define PROFILE_NAME_MAX 512u
@@ -89,6 +100,9 @@ unsigned long _tls_index = 0;
 #endif
 
 typedef void (*AssignFn)(void *dst, const char *src, SIZE_T len);
+typedef void *(*GetModelFn)(void *owner);
+typedef void *(*ReadPlayerNameFn)(void *view, void *out_string);
+typedef void (*FreeMemoryFn)(void *data, SIZE_T size);
 
 static unsigned char *g_base;
 static HMODULE g_module;
@@ -102,6 +116,10 @@ static AssignFn g_assign_fn;
 static void *g_tramp_dispatch;
 static void *g_tramp_save_settings;
 static void *g_tramp_writer;
+static void *g_tramp_view_show;
+static void *g_tramp_view_update;
+
+static void write_load_log(void);
 
 static int g_loaded;
 static int g_initialized;
@@ -109,12 +127,22 @@ static int g_hook_dispatch;
 static int g_hook_setter;
 static int g_hook_save;
 static int g_hook_writer;
+static int g_hook_view_show;
+static int g_hook_view_update;
+static int g_hook_read_helper;
+static int g_immediate_hooks_ok;
 static int g_hook_error_stage;
 static DWORD g_hook_error_code;
 static volatile int g_io_busy;
 
 static char g_profile_name[PROFILE_NAME_MAX + 1];
 static unsigned int g_profile_length;
+static char g_last_edit_name[PROFILE_NAME_MAX + 1];
+static unsigned int g_last_edit_length;
+static int g_edit_baseline_ready;
+static int g_view_show_hits;
+static int g_view_update_hits;
+static int g_commit_hits;
 static char g_last_written[PROFILE_NAME_MAX + 1];
 static unsigned int g_last_written_length;
 
@@ -432,13 +460,154 @@ static void save_from_std_string(const void *string_object)
     save_name_bytes(data, (unsigned int)length);
 }
 
-static void call_assign(void *app, const char *data, unsigned int len)
+static void call_std_string_assign(void *destination, const char *data, unsigned int len)
 {
-    if (!app || !data || len == 0) return;
+    if (!destination || !data || len == 0) return;
     if (!g_assign_fn) {
         g_assign_fn = (AssignFn)(g_base + IMAGE_BASE_RVA_STD_STRING_ASSIGN);
     }
-    g_assign_fn((char *)app + 0x1a0, data, len);
+    g_assign_fn(destination, data, len);
+}
+
+static void call_assign(void *app, const char *data, unsigned int len)
+{
+    if (!app || !data || len == 0) return;
+    call_std_string_assign((char *)app + 0x1a0, data, len);
+}
+
+static void *get_app_object(void)
+{
+    if (!g_base) return 0;
+    return *(void **)(g_base + IMAGE_BASE_RVA_APP_SLOT);
+}
+
+static void *get_multiplayer_model(void *view)
+{
+    unsigned char *owner;
+    void **vtable;
+    GetModelFn get_model;
+
+    if (!view) return 0;
+    owner = *(unsigned char **)((unsigned char *)view + 0x5d8);
+    if (!owner) return 0;
+    vtable = *(void ***)owner;
+    if (!vtable) return 0;
+    get_model = (GetModelFn)vtable[0x378 / 8];
+    if (!get_model) return 0;
+    return get_model(owner);
+}
+
+/* Read and sanitize the text currently shown in the "playername" editbox.
+ * Returns the normalized byte length copied into output (output has room for
+ * PROFILE_NAME_MAX + 1 bytes). The game's temporary std::string is freed. */
+static unsigned int read_editbox_name(void *view, char *output)
+{
+    char raw[32];
+    ReadPlayerNameFn read_fn;
+    FreeMemoryFn free_fn;
+    SIZE_T length;
+    SIZE_T capacity;
+    const char *data;
+    unsigned int i;
+    unsigned int result;
+
+    output[0] = 0;
+    if (!view || !g_base || !g_hook_read_helper) return 0;
+    if (!*(void **)((unsigned char *)view + 0x5e8)) return 0;
+    if (!*(void **)((unsigned char *)view + 0xb88)) return 0;
+
+    for (i = 0; i < 32; ++i) raw[i] = 0;
+    read_fn = (ReadPlayerNameFn)(g_base + IMAGE_BASE_RVA_READ_PLAYERNAME);
+    read_fn(view, raw);
+
+    length = *(SIZE_T *)(raw + 0x10);
+    capacity = *(SIZE_T *)(raw + 0x18);
+    data = (capacity <= 0xF) ? raw : *(const char * const *)raw;
+    if (length > PROFILE_NAME_MAX * 2) length = PROFILE_NAME_MAX * 2;
+    result = normalize_name(data, (unsigned int)length, output);
+
+    if (capacity > 0xF) {
+        free_fn = (FreeMemoryFn)(g_base + IMAGE_BASE_RVA_FREE_STRING);
+        free_fn((void *)data, capacity + 1);
+    }
+    return result;
+}
+
+/* Runs before the multiplayer view's OnShow. Refresh the model's player name
+ * from our file so the editbox is populated with the saved UTF-8 name even if
+ * the game kept an older copy in the multiplayer profile object. */
+void hoi4pn_view_show_handler(void *view)
+{
+    void *model;
+    void *app;
+
+    if (!view || !g_immediate_hooks_ok) return;
+    ensure_profile_loaded();
+    g_edit_baseline_ready = 0;
+
+    ++g_view_show_hits;
+    if (g_view_show_hits == 1) write_load_log();
+
+    if (g_profile_length == 0) return;
+    app = get_app_object();
+    if (app) call_assign(app, g_profile_name, g_profile_length);
+    model = get_multiplayer_model(view);
+    if (model) {
+        call_std_string_assign((char *)model + 0x1b0, g_profile_name, g_profile_length);
+    }
+}
+
+/* Runs before the multiplayer view's per-frame update. Watches the editbox
+ * text, and when it changes, commits it immediately to model+0x1b0,
+ * app+0x1a0 and plugins\hoi4_player_name\hoi4_player_name.txt. This removes
+ * the original game's dependency on an active lobby session for committing
+ * the player name. */
+void hoi4pn_view_update_handler(void *view)
+{
+    char current[PROFILE_NAME_MAX + 1];
+    unsigned int len;
+    void *model;
+    void *app;
+    int written = 0;
+
+    if (!view || !g_immediate_hooks_ok) return;
+    if (!*(void **)((unsigned char *)view + 0xb88)) return;
+    if (!*(void **)((unsigned char *)view + 0x5e8)) return;
+
+    ++g_view_update_hits;
+    if (g_view_update_hits == 1) write_load_log();
+
+    ensure_profile_loaded();
+    len = read_editbox_name(view, current);
+
+    if (!g_edit_baseline_ready) {
+        copy_chars(g_last_edit_name, current, len);
+        g_last_edit_length = len;
+        g_edit_baseline_ready = 1;
+        return;
+    }
+    if (!bytes_equal(current, len, g_last_edit_name, g_last_edit_length)) {
+        copy_chars(g_last_edit_name, current, len);
+        g_last_edit_length = len;
+    }
+    if (len == 0) return;
+    if (bytes_equal(current, len, g_profile_name, g_profile_length)) return;
+
+    written = write_profile(current, len);
+    if (written) {
+        copy_chars(g_profile_name, current, len);
+        g_profile_length = len;
+    }
+
+    model = get_multiplayer_model(view);
+    if (model) call_std_string_assign((char *)model + 0x1b0, current, len);
+    app = get_app_object();
+    if (app) call_assign(app, current, len);
+
+    if (written) {
+        ++g_commit_hits;
+        if (g_commit_hits <= 3) write_load_log();
+    }
 }
 
 static void write_load_log(void)
@@ -456,6 +625,18 @@ static void write_load_log(void)
     append_decimal(text, &length, sizeof(text), (DWORD)g_hook_save);
     append_text(text, &length, sizeof(text), " writer=");
     append_decimal(text, &length, sizeof(text), (DWORD)g_hook_writer);
+    append_text(text, &length, sizeof(text), " show=");
+    append_decimal(text, &length, sizeof(text), (DWORD)g_hook_view_show);
+    append_text(text, &length, sizeof(text), " update=");
+    append_decimal(text, &length, sizeof(text), (DWORD)g_hook_view_update);
+    append_text(text, &length, sizeof(text), " helper=");
+    append_decimal(text, &length, sizeof(text), (DWORD)g_hook_read_helper);
+    append_text(text, &length, sizeof(text), "\nview_hits show=");
+    append_decimal(text, &length, sizeof(text), (DWORD)g_view_show_hits);
+    append_text(text, &length, sizeof(text), " update=");
+    append_decimal(text, &length, sizeof(text), (DWORD)g_view_update_hits);
+    append_text(text, &length, sizeof(text), " commits=");
+    append_decimal(text, &length, sizeof(text), (DWORD)g_commit_hits);
     if (g_hook_error_stage != 0) {
         append_text(text, &length, sizeof(text), " error_stage=");
         append_decimal(text, &length, sizeof(text), (DWORD)g_hook_error_stage);
@@ -540,10 +721,14 @@ static int patch_jump(unsigned char *target, void *destination, int overwrite_le
 int hoi4pn_dispatch_handler(void *app, void *reader, DWORD token, void *arg4);
 void hoi4pn_save_handler(void *app, void *writer);
 int hoi4pn_writer_handler(void *writer, DWORD token, void *string_object, void *arg4);
+void hoi4pn_view_show_handler(void *view);
+void hoi4pn_view_update_handler(void *view);
 
 void *hoi4pn_tramp_dispatch;
 void *hoi4pn_tramp_save_settings;
 void *hoi4pn_tramp_writer;
+void *hoi4pn_tramp_view_show;
+void *hoi4pn_tramp_view_update;
 
 __attribute__((naked, used)) static void hook_dispatch(void)
 {
@@ -611,6 +796,44 @@ __attribute__((naked, used)) static void hook_writer(void)
         "addq $0x58, %rsp\n\t"
         "xorl %eax, %eax\n\t"
         "ret\n\t"
+    );
+}
+
+__attribute__((naked, used)) static void hook_view_show(void)
+{
+    __asm__ volatile(
+        "subq $0x58, %rsp\n\t"
+        "movq %rcx, 0x20(%rsp)\n\t"
+        "movq %rdx, 0x28(%rsp)\n\t"
+        "movq %r8, 0x30(%rsp)\n\t"
+        "movq %r9, 0x38(%rsp)\n\t"
+        "call hoi4pn_view_show_handler\n\t"
+        "movq 0x20(%rsp), %rcx\n\t"
+        "movq 0x28(%rsp), %rdx\n\t"
+        "movq 0x30(%rsp), %r8\n\t"
+        "movq 0x38(%rsp), %r9\n\t"
+        "addq $0x58, %rsp\n\t"
+        "movq hoi4pn_tramp_view_show(%rip), %rax\n\t"
+        "jmp *%rax\n\t"
+    );
+}
+
+__attribute__((naked, used)) static void hook_view_update(void)
+{
+    __asm__ volatile(
+        "subq $0x58, %rsp\n\t"
+        "movq %rcx, 0x20(%rsp)\n\t"
+        "movq %rdx, 0x28(%rsp)\n\t"
+        "movq %r8, 0x30(%rsp)\n\t"
+        "movq %r9, 0x38(%rsp)\n\t"
+        "call hoi4pn_view_update_handler\n\t"
+        "movq 0x20(%rsp), %rcx\n\t"
+        "movq 0x28(%rsp), %rdx\n\t"
+        "movq 0x30(%rsp), %r8\n\t"
+        "movq 0x38(%rsp), %r9\n\t"
+        "addq $0x58, %rsp\n\t"
+        "movq hoi4pn_tramp_view_update(%rip), %rax\n\t"
+        "jmp *%rax\n\t"
     );
 }
 
@@ -691,10 +914,24 @@ static void install_all_hooks(void)
         0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C,
         0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18
     };
+    static const unsigned char pattern_view_show[15] = {
+        0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0x6C,
+        0x24, 0x18, 0x48, 0x89, 0x74, 0x24, 0x20
+    };
+    static const unsigned char pattern_view_update[15] = {
+        0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0x74,
+        0x24, 0x18, 0x48, 0x89, 0x7C, 0x24, 0x20
+    };
+    static const unsigned char pattern_read_helper[9] = {
+        0x40, 0x53, 0x48, 0x83, 0xEC, 0x60, 0x48, 0x8B, 0xDA
+    };
     unsigned char *dispatch;
     unsigned char *setter;
     unsigned char *save_settings;
     unsigned char *writer;
+    unsigned char *view_show;
+    unsigned char *view_update;
+    unsigned char *read_helper;
 
     if (!g_base) {
         g_hook_error_stage = 1;
@@ -706,6 +943,9 @@ static void install_all_hooks(void)
     setter = g_base + IMAGE_BASE_RVA_SETTER;
     save_settings = g_base + IMAGE_BASE_RVA_SAVE_SETTINGS;
     writer = g_base + IMAGE_BASE_RVA_STRING_WRITER;
+    view_show = g_base + IMAGE_BASE_RVA_VIEW_SHOW;
+    view_update = g_base + IMAGE_BASE_RVA_VIEW_UPDATE;
+    read_helper = g_base + IMAGE_BASE_RVA_READ_PLAYERNAME;
 
     if (pattern_matches(dispatch, pattern_dispatch, 16)) {
         g_tramp_dispatch = build_trampoline(dispatch, 16);
@@ -759,6 +999,42 @@ static void install_all_hooks(void)
     } else if (g_hook_error_stage == 0) {
         g_hook_error_stage = 9;
     }
+
+    if (pattern_matches(read_helper, pattern_read_helper, 9)) {
+        g_hook_read_helper = 1;
+    } else if (g_hook_error_stage == 0) {
+        g_hook_error_stage = 10;
+    }
+
+    if (g_hook_read_helper && pattern_matches(view_show, pattern_view_show, 15)) {
+        g_tramp_view_show = build_trampoline(view_show, 15);
+        if (g_tramp_view_show &&
+            patch_jump(view_show, (void *)hook_view_show, 15)) {
+            hoi4pn_tramp_view_show = (void *)g_tramp_view_show;
+            g_hook_view_show = 1;
+        } else {
+            g_hook_error_stage = 11;
+            g_hook_error_code = GetLastError();
+        }
+    } else if (g_hook_error_stage == 0) {
+        g_hook_error_stage = 12;
+    }
+
+    if (g_hook_read_helper && pattern_matches(view_update, pattern_view_update, 15)) {
+        g_tramp_view_update = build_trampoline(view_update, 15);
+        if (g_tramp_view_update &&
+            patch_jump(view_update, (void *)hook_view_update, 15)) {
+            hoi4pn_tramp_view_update = (void *)g_tramp_view_update;
+            g_hook_view_update = 1;
+        } else {
+            g_hook_error_stage = 13;
+            g_hook_error_code = GetLastError();
+        }
+    } else if (g_hook_error_stage == 0) {
+        g_hook_error_stage = 14;
+    }
+
+    g_immediate_hooks_ok = (g_hook_read_helper && g_hook_view_show && g_hook_view_update);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -780,11 +1056,12 @@ static int write_status(const char *message, char *output, int capacity, int sta
 __declspec(dllexport) int __cdecl Hoi4Plugin_GetStatus(char *output, int capacity)
 {
     if (!g_loaded) return write_status("玩家名持久化插件尚未初始化", output, capacity, 2);
-    if (!(g_hook_dispatch && g_hook_setter && g_hook_save && g_hook_writer)) {
+    if (!(g_hook_dispatch && g_hook_setter && g_hook_save && g_hook_writer &&
+          g_hook_view_show && g_hook_view_update && g_hook_read_helper)) {
         return write_status("玩家名持久化插件已加载，但部分 Hook 安装失败（请查看 plugins\\hoi4_player_name\\hoi4_player_name.log）",
                             output, capacity, 1);
     }
-    return write_status("玩家名持久化已启用：玩家名保存在 plugins\\hoi4_player_name\\hoi4_player_name.txt（UTF-8 BOM），默认名 player",
+    return write_status("玩家名持久化已启用：改名即时生效并保存在 plugins\\hoi4_player_name\\hoi4_player_name.txt（UTF-8 BOM），默认名 player",
                         output, capacity, 0);
 }
 

@@ -7,6 +7,7 @@
 ## 功能亮点
 
 - **中文名持久化**：游戏内修改玩家名后立即写入独立文件，重启游戏继续显示中文。
+- **改名即时生效**：多人联机页面修改玩家名后，直接返回主菜单再进入多人联机页面也会显示新名字，无需创建房间再退出。
 - **自动初始化**：首次启动自动创建数据目录和文件，默认玩家名为 `player`。
 - **原版设置隔离**：读取时忽略 `settings.txt` 的 `lastplayer`，保存设置时也不再回写该字段。
 - **安全写入**：使用“临时文件 + 原子替换”，并保留 UTF-8 BOM，断电或崩溃时尽量不留下半截名字。
@@ -15,7 +16,7 @@
 - **状态可查询**：导出 `Hoi4Plugin_GetStatus`，可被 `hoi4-plugin-doctor`（插件状态）读取。
 
 ## 已知问题
-- ##不保存名##：游戏内多人联机改名时需要创建房间再退出才生效。
+- v1.1.0 已修复“多人联机改名后需要创建房间再退出才生效”的问题；如仍遇到旧行为，请确认使用的是 v1.1.0 或更新版本。
 
 ## 安装
 
@@ -56,7 +57,7 @@
 | 玩家名文件 | `plugins\hoi4_player_name\hoi4_player_name.txt` |
 | 文件编码 | UTF-8 带 BOM（`EF BB BF`），正文为玩家名，无多余换行 |
 | 默认名字 | `player`（文件不存在、为空或只有空白时自动创建） |
-| 改名保存 | 联机资料写回 / 保存设置时立即写入，使用 `.tmp` + 原子替换 |
+| 改名保存 | 多人联机页面输入框变化时立即写入 `model+0x1b0`、`app+0x1a0` 和名字文件；联机资料写回 / 保存设置时也会写入，使用 `.tmp` + 原子替换 |
 | 原版 `settings.txt` | 忽略其中的 `lastplayer`；保存设置时跳过写回 |
 | 自检日志 | `plugins\hoi4_player_name\hoi4_player_name.log` |
 | 状态接口 | `Hoi4Plugin_GetStatus`：`0` 正常、`1` 警告、`2` 失败 |
@@ -67,12 +68,14 @@
 
 HOI4 原版会把联机玩家名保存在 `settings.txt` 的 `lastplayer` 项。该字段在读写时会经过旧的字符转换逻辑，UTF-8 中文会被破坏成问号、字母和数字拼接的乱码（例如 `a??e??`）。
 
-本插件通过 4 个 Hook 点接管这一流程：
+本插件通过 6 个 Hook 点接管这一流程：
 
 1. **启动读取**：在设置 token 分派入口首次执行时，读取插件文件并把 UTF-8 名字赋给进程内玩家名字段 `app+0x1a0`；遇到 `lastplayer` token 时跳过原版分支。
 2. **游戏内改名**：在玩家名 setter 中先把新名字写入插件文件，再执行原来的 `std::string::assign`，保证内存中的名字同步更新。
 3. **保存设置前**：刷新一次插件文件，确保待保存的名字是最新的。
 4. **保存设置时**：在设置字符串 writer 中跳过 `lastplayer` token，不再向 `settings.txt` 写入该字段，避免再次产生乱码。
+5. **页面显示前**：在多人联机页面 OnShow 前把插件保存的名字写入多人资料 `model+0x1b0`，保证重新进入页面时输入框回显最新名字。
+6. **页面更新时**：在多人联机页面每帧更新时读取 `playername` 输入框文本，变化后立即同步 `model+0x1b0`、`app+0x1a0` 和插件文件。
 
 ### 适用版本
 
@@ -93,10 +96,10 @@ HOI4 原版会把联机玩家名保存在 `settings.txt` 的 `lastplayer` 项。
 2. 查看 `plugins\hoi4_player_name\hoi4_player_name.log`，确认：
 
 ```text
-hooks dispatch=1 setter=1 save=1 writer=1
+hooks dispatch=1 setter=1 save=1 writer=1 show=1 update=1 helper=1
 ```
 
-四项都是 `1` 才表示 Hook 全部安装成功；如果有 `error_stage`，说明当前 `hoi4.exe` 版本不匹配或入口字节不一致。
+七项都是 `1` 才表示 Hook 全部安装成功；如果有 `error_stage`，说明当前 `hoi4.exe` 版本不匹配或入口字节不一致。日志中的 `view_hits show=... update=... commits=...` 可用来确认多人联机页面显示/更新 Hook 已经实际命中。
 
 3. 检查 `hoi4.exe` 是否启用了全屏优化；启用后游戏可能不读取游戏根目录的 `version.dll`。请右键 `hoi4.exe` → 属性 → 兼容性 → 勾选“禁用全屏优化” → 确定。
 4. 如果正在使用 `hoi4-plugin-doctor`，也可以直接查看“插件状态”面板中的状态文字。
@@ -110,7 +113,7 @@ hooks dispatch=1 setter=1 save=1 writer=1
 `hoi4_plugin_doctor.dll` 会调用本插件导出的 `Hoi4Plugin_GetStatus`，正常时返回：
 
 ```text
-玩家名持久化已启用：玩家名保存在 plugins\hoi4_player_name\hoi4_player_name.txt（UTF-8 BOM），默认名 player
+玩家名持久化已启用：改名即时生效并保存在 plugins\hoi4_player_name\hoi4_player_name.txt（UTF-8 BOM），默认名 player
 ```
 
 ### 卸载会怎样？
@@ -153,6 +156,7 @@ zig cc -target x86_64-windows-gnu -O2 -shared -nostdlib -fno-builtin \
 - **改名保存**：通过 setter 入口写入 `海藻怡T`，文档变为 BOM + 对应 UTF-8，进程内字段同步更新；重启后仍为新名字。
 - **原版设置跳过**：`settings.txt` 中原来的 `lastplayer` 乱码值不再回写。
 - **实机确认（2026-12-23）**：DLL 自动创建 `plugins\hoi4_player_name\`，日志写入其中；启动时正确加载已有中文名，`plugins\` 根目录不再生成新的名字文件或日志。
+- **即时改名实机验证（2026-12-23，DLL SHA256 `82f2729f239e60e1029e84d036ff3fed0302e25f54ac9b1f6655a34c1570b603`）**：日志显示 `dispatch=1 setter=1 save=1 writer=1 show=1 update=1 helper=1` 且 `view_hits show=1 update=105 commits=3`；在多人联机页面改名后直接点“返回”回主菜单，再进入多人联机页面，输入框显示新名字，中文名字重启后仍正常。
 
 ## 技术细节（开发者）
 
@@ -167,8 +171,11 @@ zig cc -target x86_64-windows-gnu -O2 -shared -nostdlib -fno-builtin \
 | `0x2132c0` | 玩家名 setter：保存新的 UTF-8 名字到插件文件，再执行 `std::string::assign` |
 | `0x213630` | 保存设置回调：保存前刷新一次插件文件 |
 | `0x254fec0` | 设置字符串 writer：遇到 token `0x280e` 直接跳过，不再写入 `settings.txt` |
+| `0x1d7d2f0` | 多人联机页面 OnShow：显示前把插件保存的名字写入 `model+0x1b0`，保证输入框回显最新名字 |
+| `0x1d7d5b0` | 多人联机页面更新：读取 `playername` 输入框文本，变化时立即提交到 `model+0x1b0`、`app+0x1a0` 和插件文件 |
 
 - ImageBase 随 ASLR 变化，插件通过 `GetModuleHandleW(NULL)` + RVA 定位。
+- 读取 `playername` 输入框文本使用 `0x1d7c560`（入口字节同样校验），临时字符串按游戏自身释放函数回收。
 - 每个 Hook 安装前都用入口字节序列校验目标函数，校验失败时不会写入跳转。
 - 入口跳转使用 14 字节间接跳转（`FF 25 00000000` + 64 位地址），其余字节填 `NOP`。
 - 写日志采用 UTF-8 带 BOM；每次启动覆盖保存最近一次结果。
@@ -188,6 +195,13 @@ hoi4-player-name/
 ```
 
 ## 更新日志
+
+### v1.1.0
+
+- 新增多人联机页面改名即时生效：Hook `0x1d7d2f0`（OnShow）与 `0x1d7d5b0`（更新），读取 `playername` 输入框变化并立即写入 `model+0x1b0`、`app+0x1a0` 与插件文件。
+- 改名后直接返回主菜单再进入多人联机页面也会显示新名字，无需创建房间再退出。
+- 日志补充 `show` / `update` / `helper` Hook 状态及 `view_hits` 命中、提交计数。
+- 保留 v1.0.0 全部行为：UTF-8 BOM 名字文件、默认名 `player`、跳过 `settings.txt` 的 `lastplayer` 读写、Hook 入口校验与状态导出。
 
 ### v1.0.0
 
