@@ -32,6 +32,13 @@
  *             the 0x11 colour-code bytes. When the badge name matches our saved
  *             name (ignoring colour codes), restore the full coloured name
  *             before the badge writes it to its text widget.
+ *   0x1f783d0 career profile view constructor: record the main-menu career
+ *             profile view (caller 0x1d63ca2) so friend profile views are left
+ *             untouched.
+ *   0x1f79c70 career profile header update: the local career profile shows the
+ *             Steam persona name (e.g. "Noob") in its name std::string at
+ *             view+0x7a40. Replace it with our saved multiplayer name before the
+ *             original update copies it to the "name" text widget.
  *
  * No CRT dependency; imports only KERNEL32.dll.
  */
@@ -71,6 +78,10 @@ typedef unsigned long long SIZE_T;
 #define IMAGE_BASE_RVA_READ_PLAYERNAME 0x1d7c560u
 #define IMAGE_BASE_RVA_BADGE_UPDATE 0x1c4e740u
 #define IMAGE_BASE_RVA_PLAYER_ARRIVED 0x1908320u
+#define IMAGE_BASE_RVA_CAREER_VIEW_INIT 0x1f783d0u
+#define IMAGE_BASE_RVA_CAREER_UPDATE 0x1f79c70u
+#define IMAGE_BASE_RVA_CAREER_MAINMENU_RETURN 0x1d63ca2u
+#define CAREER_NAME_OFFSET 0x7a40u
 #define IMAGE_BASE_RVA_FREE_STRING 0x25aa738u
 #define IMAGE_BASE_RVA_APP_SLOT 0x33ee1f8u
 
@@ -130,6 +141,8 @@ static void *g_tramp_view_show;
 static void *g_tramp_view_update;
 static void *g_tramp_badge_update;
 static void *g_tramp_player_arrived;
+static void *g_tramp_career_view_init;
+static void *g_tramp_career_update;
 
 static void write_load_log(void);
 
@@ -143,6 +156,8 @@ static int g_hook_view_show;
 static int g_hook_view_update;
 static int g_hook_badge_update;
 static int g_hook_player_arrived;
+static int g_hook_career_view_init;
+static int g_hook_career_update;
 static int g_hook_read_helper;
 static int g_immediate_hooks_ok;
 static int g_hook_error_stage;
@@ -161,6 +176,10 @@ static int g_badge_hits;
 static int g_badge_patches;
 static int g_player_arrived_hits;
 static int g_player_arrived_patches;
+static void *g_main_career_view;
+static int g_career_init_hits;
+static int g_career_update_hits;
+static int g_career_patches;
 static char g_last_written[PROFILE_NAME_MAX + 1];
 static unsigned int g_last_written_length;
 
@@ -732,6 +751,58 @@ void hoi4pn_badge_update_handler(void *badge, void *source)
     if (restore_colored_name_string((char *)badge + 0x5e8)) ++g_badge_patches;
 }
 
+/* Runs before the career profile view constructor (0x1f783d0). The main-menu
+ * career profile is the only instance constructed from return address
+ * 0x1d63ca2; remember its view pointer so the header updater can safely replace
+ * its Steam persona name without touching friends' career profiles. */
+void hoi4pn_career_view_init_handler(void *view, void *return_address)
+{
+    if (!view) return;
+    ++g_career_init_hits;
+    if (return_address == (void *)(g_base + IMAGE_BASE_RVA_CAREER_MAINMENU_RETURN)) {
+        g_main_career_view = view;
+    }
+    if (g_career_init_hits == 1) write_load_log();
+}
+
+/* Runs before the career profile header update (0x1f79c70). The local career
+ * profile keeps the Steam persona name in std::string view+0x7a40; replace it
+ * with our saved multiplayer name so the main-menu career card shows the same
+ * name (including colour codes), independent of steam_api64. Other profile
+ * views only get the existing colour-restoration fallback. */
+void hoi4pn_career_update_handler(void *view)
+{
+    char *slot;
+    const char *data;
+    SIZE_T length;
+    SIZE_T capacity;
+
+    if (!view) return;
+    ensure_profile_loaded();
+    ++g_career_update_hits;
+    if (g_career_update_hits == 1) write_load_log();
+    if (g_profile_length == 0) return;
+
+    slot = (char *)view + CAREER_NAME_OFFSET;
+    if (view != g_main_career_view) {
+        if (restore_colored_name_string(slot)) ++g_career_patches;
+        return;
+    }
+
+    length = *(const SIZE_T *)(slot + 0x10);
+    capacity = *(const SIZE_T *)(slot + 0x18);
+    if (length <= PROFILE_NAME_MAX * 2) {
+        data = (capacity <= 0xF) ? slot : *(const char *const *)slot;
+        if (length == g_profile_length &&
+            bytes_equal(data, (unsigned int)length, g_profile_name, g_profile_length)) {
+            return;
+        }
+    }
+    call_std_string_assign(slot, g_profile_name, g_profile_length);
+    ++g_career_patches;
+    if (g_career_patches <= 3) write_load_log();
+}
+
 /* Runs before CPlayerLobby's player-arrived handler (0x1908320). The incoming
  * player structure has its name std::string at +0x40; restoring our coloured
  * name here also keeps the room chat arrival line and the entry tooltip in
@@ -772,6 +843,10 @@ static void write_load_log(void)
     append_decimal(text, &length, sizeof(text), (DWORD)g_hook_badge_update);
     append_text(text, &length, sizeof(text), " arrived=");
     append_decimal(text, &length, sizeof(text), (DWORD)g_hook_player_arrived);
+    append_text(text, &length, sizeof(text), " career_view=");
+    append_decimal(text, &length, sizeof(text), (DWORD)g_hook_career_view_init);
+    append_text(text, &length, sizeof(text), " career=");
+    append_decimal(text, &length, sizeof(text), (DWORD)g_hook_career_update);
     append_text(text, &length, sizeof(text), "\nview_hits show=");
     append_decimal(text, &length, sizeof(text), (DWORD)g_view_show_hits);
     append_text(text, &length, sizeof(text), " update=");
@@ -786,6 +861,14 @@ static void write_load_log(void)
     append_decimal(text, &length, sizeof(text), (DWORD)g_player_arrived_hits);
     append_text(text, &length, sizeof(text), " arrived_patches=");
     append_decimal(text, &length, sizeof(text), (DWORD)g_player_arrived_patches);
+    append_text(text, &length, sizeof(text), " career_inits=");
+    append_decimal(text, &length, sizeof(text), (DWORD)g_career_init_hits);
+    append_text(text, &length, sizeof(text), " career_main=");
+    append_decimal(text, &length, sizeof(text), (DWORD)(g_main_career_view != 0));
+    append_text(text, &length, sizeof(text), " career_hits=");
+    append_decimal(text, &length, sizeof(text), (DWORD)g_career_update_hits);
+    append_text(text, &length, sizeof(text), " career_patches=");
+    append_decimal(text, &length, sizeof(text), (DWORD)g_career_patches);
     if (g_hook_error_stage != 0) {
         append_text(text, &length, sizeof(text), " error_stage=");
         append_decimal(text, &length, sizeof(text), (DWORD)g_hook_error_stage);
@@ -874,6 +957,8 @@ void hoi4pn_view_show_handler(void *view);
 void hoi4pn_view_update_handler(void *view);
 void hoi4pn_badge_update_handler(void *badge, void *source);
 void hoi4pn_player_arrived_handler(void *listener, void *player_data);
+void hoi4pn_career_view_init_handler(void *view, void *return_address);
+void hoi4pn_career_update_handler(void *view);
 
 void *hoi4pn_tramp_dispatch;
 void *hoi4pn_tramp_save_settings;
@@ -882,6 +967,8 @@ void *hoi4pn_tramp_view_show;
 void *hoi4pn_tramp_view_update;
 void *hoi4pn_tramp_badge_update;
 void *hoi4pn_tramp_player_arrived;
+void *hoi4pn_tramp_career_view_init;
+void *hoi4pn_tramp_career_update;
 
 __attribute__((naked, used)) static void hook_dispatch(void)
 {
@@ -1028,6 +1115,45 @@ __attribute__((naked, used)) static void hook_player_arrived(void)
     );
 }
 
+__attribute__((naked, used)) static void hook_career_view_init(void)
+{
+    __asm__ volatile(
+        "subq $0x58, %rsp\n\t"
+        "movq %rcx, 0x20(%rsp)\n\t"
+        "movq %rdx, 0x28(%rsp)\n\t"
+        "movq %r8, 0x30(%rsp)\n\t"
+        "movq %r9, 0x38(%rsp)\n\t"
+        "movq 0x58(%rsp), %rdx\n\t"
+        "call hoi4pn_career_view_init_handler\n\t"
+        "movq 0x20(%rsp), %rcx\n\t"
+        "movq 0x28(%rsp), %rdx\n\t"
+        "movq 0x30(%rsp), %r8\n\t"
+        "movq 0x38(%rsp), %r9\n\t"
+        "addq $0x58, %rsp\n\t"
+        "movq hoi4pn_tramp_career_view_init(%rip), %rax\n\t"
+        "jmp *%rax\n\t"
+    );
+}
+
+__attribute__((naked, used)) static void hook_career_update(void)
+{
+    __asm__ volatile(
+        "subq $0x58, %rsp\n\t"
+        "movq %rcx, 0x20(%rsp)\n\t"
+        "movq %rdx, 0x28(%rsp)\n\t"
+        "movq %r8, 0x30(%rsp)\n\t"
+        "movq %r9, 0x38(%rsp)\n\t"
+        "call hoi4pn_career_update_handler\n\t"
+        "movq 0x20(%rsp), %rcx\n\t"
+        "movq 0x28(%rsp), %rdx\n\t"
+        "movq 0x30(%rsp), %r8\n\t"
+        "movq 0x38(%rsp), %r9\n\t"
+        "addq $0x58, %rsp\n\t"
+        "movq hoi4pn_tramp_career_update(%rip), %rax\n\t"
+        "jmp *%rax\n\t"
+    );
+}
+
 /* Replacement for 0x2132c0: save the UTF-8 name, then assign to app+0x1a0. */
 static void *hook_setter(void *app, const void *name_object)
 {
@@ -1121,6 +1247,16 @@ static void install_all_hooks(void)
         0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74,
         0x24, 0x10, 0x48, 0x89, 0x7C, 0x24, 0x18
     };
+    static const unsigned char pattern_career_view_init[22] = {
+        0x48, 0x89, 0x5C, 0x24, 0x18, 0x48, 0x89, 0x74,
+        0x24, 0x20, 0x55, 0x57, 0x41, 0x56, 0x48, 0x8D,
+        0xAC, 0x24, 0x50, 0xFA, 0xFF, 0xFF
+    };
+    static const unsigned char pattern_career_update[24] = {
+        0x48, 0x89, 0x5C, 0x24, 0x18, 0x48, 0x89, 0x74,
+        0x24, 0x20, 0x55, 0x57, 0x41, 0x56, 0x48, 0x8B,
+        0xEC, 0x48, 0x81, 0xEC, 0x80, 0x00, 0x00, 0x00
+    };
     static const unsigned char pattern_read_helper[9] = {
         0x40, 0x53, 0x48, 0x83, 0xEC, 0x60, 0x48, 0x8B, 0xDA
     };
@@ -1132,6 +1268,8 @@ static void install_all_hooks(void)
     unsigned char *view_update;
     unsigned char *badge_update;
     unsigned char *player_arrived;
+    unsigned char *career_view_init;
+    unsigned char *career_update;
     unsigned char *read_helper;
 
     if (!g_base) {
@@ -1148,6 +1286,8 @@ static void install_all_hooks(void)
     view_update = g_base + IMAGE_BASE_RVA_VIEW_UPDATE;
     badge_update = g_base + IMAGE_BASE_RVA_BADGE_UPDATE;
     player_arrived = g_base + IMAGE_BASE_RVA_PLAYER_ARRIVED;
+    career_view_init = g_base + IMAGE_BASE_RVA_CAREER_VIEW_INIT;
+    career_update = g_base + IMAGE_BASE_RVA_CAREER_UPDATE;
     read_helper = g_base + IMAGE_BASE_RVA_READ_PLAYERNAME;
 
     if (pattern_matches(dispatch, pattern_dispatch, 16)) {
@@ -1263,6 +1403,34 @@ static void install_all_hooks(void)
         }
     } else if (g_hook_error_stage == 0) {
         g_hook_error_stage = 18;
+    }
+
+    if (pattern_matches(career_view_init, pattern_career_view_init, 22)) {
+        g_tramp_career_view_init = build_trampoline(career_view_init, 22);
+        if (g_tramp_career_view_init &&
+            patch_jump(career_view_init, (void *)hook_career_view_init, 22)) {
+            hoi4pn_tramp_career_view_init = (void *)g_tramp_career_view_init;
+            g_hook_career_view_init = 1;
+        } else {
+            g_hook_error_stage = 19;
+            g_hook_error_code = GetLastError();
+        }
+    } else if (g_hook_error_stage == 0) {
+        g_hook_error_stage = 20;
+    }
+
+    if (pattern_matches(career_update, pattern_career_update, 24)) {
+        g_tramp_career_update = build_trampoline(career_update, 24);
+        if (g_tramp_career_update &&
+            patch_jump(career_update, (void *)hook_career_update, 24)) {
+            hoi4pn_tramp_career_update = (void *)g_tramp_career_update;
+            g_hook_career_update = 1;
+        } else {
+            g_hook_error_stage = 21;
+            g_hook_error_code = GetLastError();
+        }
+    } else if (g_hook_error_stage == 0) {
+        g_hook_error_stage = 22;
     }
 
     g_immediate_hooks_ok = (g_hook_read_helper && g_hook_view_show && g_hook_view_update);

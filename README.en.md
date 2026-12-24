@@ -11,6 +11,7 @@ A lightweight client-side DLL plugin for *Hearts of Iron IV*. It takes over the 
 - **Chinese name persistence**: Changes made in-game are written to a standalone file immediately, so Chinese names remain intact after restarting the game.
 - **Multi-color name support**: Supports multi-color player names; colors and text are preserved normally after restarting, without garbling.
 - **Color preserved in rooms**: Entering a room no longer turns the colored name white in the player list or arrival message.
+- **Career profile name sync**: The name on the main-menu Career Profile card and profile window now uses the saved multiplayer name (with colors), instead of the Steam/steam_api64 persona name such as `Noob`.
 - **Multilingual support**: Stored as-is in UTF-8 BOM. Chinese and Japanese player names have both been tested and remain intact after restart.
 - **Instant rename effect**: After changing the player name on the multiplayer page, returning to the main menu and entering multiplayer again shows the new name immediately, without creating and leaving a room.
 - **Automatic initialization**: Creates the data directory and file on first launch; the default player name is `player`.
@@ -22,7 +23,8 @@ A lightweight client-side DLL plugin for *Hearts of Iron IV*. It takes over the 
 
 ## Known Issues
 
-- v1.1.1 fixes the issue where a colored name shown in the multiplayer menu turned white after entering a room. If you still see the old behavior, make sure you are using v1.1.1 or newer.
+- Name sync applies to the local Career Profile card in the main menu; viewing a friend's profile never overwrites their name.
+- If the Career Profile still shows the Steam persona name, make sure you are using v1.2.0 or newer and check that the log contains `career_view=1 career=1`.
 
 ## Installation
 
@@ -102,10 +104,10 @@ This plugin takes over the flow through 6 hook points:
 2. Check `plugins\hoi4_player_name\hoi4_player_name.log` and confirm:
 
 ```text
-hooks dispatch=1 setter=1 save=1 writer=1 show=1 update=1 helper=1 badge=1 arrived=1
+hooks dispatch=1 setter=1 save=1 writer=1 show=1 update=1 helper=1 badge=1 arrived=1 career_view=1 career=1
 ```
 
-The original seven values plus the new `badge` and `arrived` values must all be `1` for every hook to be installed. If there is an `error_stage`, the current `hoi4.exe` version or function prologue does not match. The log's `view_hits show=... update=... commits=...` counters confirm that the multiplayer page show/update hooks are actually being hit.
+The original seven values plus the new `badge`, `arrived`, `career_view`, and `career` values must all be `1` for every hook to be installed. If there is an `error_stage`, the current `hoi4.exe` version or function prologue does not match. The log's `view_hits show=... update=... commits=...` counters confirm that the multiplayer page show/update hooks are hit; `career_inits`, `career_hits`, and `career_patches` confirm that the Career Profile name hook has run and written the saved name.
 
 3. Check whether fullscreen optimizations are enabled for `hoi4.exe`; if so, the game may not load `version.dll` from the game root. Right-click `hoi4.exe` → Properties → Compatibility → check "Disable fullscreen optimizations" → OK.
 4. If you use `hoi4-plugin-doctor`, you can also check the status text in its "Plugin Status" panel.
@@ -180,6 +182,10 @@ The following RVAs apply only to `hoi4.exe` SHA256 `d4584fdaf6593ca08696715c8fb7
 | `0x254fec0` | Settings string writer: skips token `0x280e`, so it is no longer written to `settings.txt` |
 | `0x1d7d2f0` | Multiplayer page OnShow: writes the plugin-saved name to `model+0x1b0` before showing, ensuring the input box shows the latest name |
 | `0x1d7d5b0` | Multiplayer page update: reads the `playername` input text and immediately commits changes to `model+0x1b0`, `app+0x1a0`, and the plugin file |
+| `0x1908320` | Player-arrived handler: restores the full colored name if the network layer stripped `0x11` color codes |
+| `0x1c4e740` | In-room player entry badge update: restores the name color as a fallback so text is not rendered white |
+| `0x1f783d0` | Career profile view constructor: records only the main-menu instance (caller return address `0x1d63ca2`), leaving friend profiles untouched |
+| `0x1f79c70` | Career profile header update: replaces `view+0x7a40` with the saved multiplayer name (with colors), independent of steam_api64 |
 
 - ImageBase changes with ASLR; the plugin locates functions via `GetModuleHandleW(NULL)` + RVA.
 - Reads the `playername` input text via `0x1d7c560` (prologue bytes also verified) and frees temporary strings with the game's own deallocation function.
@@ -204,6 +210,13 @@ hoi4-player-name/
 ```
 
 ## Changelog
+
+### v1.2.0
+
+- Added main-menu Career Profile name sync: hook `0x1f783d0` records the main-menu Career Profile view instance, and hook `0x1f79c70` replaces the Steam persona name at `view+0x7a40` with the saved multiplayer name before the header text is refreshed, supporting Chinese, Japanese, and multi-color names.
+- Only the local main-menu Career Profile instance is modified; friend profiles are left untouched.
+- Added `career_view` / `career` hook status plus `career_inits`, `career_main`, `career_hits`, and `career_patches` counters to the log.
+- Verified in-game on Hearts of Iron IV 1.20.2.1: opening Career Profile in the main menu changed the name from the Steam persona `Noob` to the saved colored name.
 
 ### v1.1.1
 
