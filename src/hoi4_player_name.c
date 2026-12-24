@@ -24,6 +24,14 @@
  *             frame and commit changes immediately to model+0x1b0, app+0x1a0
  *             and our file, so returning to the main menu no longer needs a
  *             host/exit cycle to make the new name stick.
+ *   0x1908320 CPlayerLobby player-arrived handler: restore the coloured name
+ *             into the incoming player data before it is used for the chat
+ *             arrival line and for CPlayerLobby::AddPlayer.
+ *   0x1c4e740 profile badge update: the in-room player entry builds its name
+ *             from the lobby player data, where the network layer has stripped
+ *             the 0x11 colour-code bytes. When the badge name matches our saved
+ *             name (ignoring colour codes), restore the full coloured name
+ *             before the badge writes it to its text widget.
  *
  * No CRT dependency; imports only KERNEL32.dll.
  */
@@ -61,6 +69,8 @@ typedef unsigned long long SIZE_T;
 #define IMAGE_BASE_RVA_VIEW_SHOW 0x1d7d2f0u
 #define IMAGE_BASE_RVA_VIEW_UPDATE 0x1d7d5b0u
 #define IMAGE_BASE_RVA_READ_PLAYERNAME 0x1d7c560u
+#define IMAGE_BASE_RVA_BADGE_UPDATE 0x1c4e740u
+#define IMAGE_BASE_RVA_PLAYER_ARRIVED 0x1908320u
 #define IMAGE_BASE_RVA_FREE_STRING 0x25aa738u
 #define IMAGE_BASE_RVA_APP_SLOT 0x33ee1f8u
 
@@ -118,6 +128,8 @@ static void *g_tramp_save_settings;
 static void *g_tramp_writer;
 static void *g_tramp_view_show;
 static void *g_tramp_view_update;
+static void *g_tramp_badge_update;
+static void *g_tramp_player_arrived;
 
 static void write_load_log(void);
 
@@ -129,6 +141,8 @@ static int g_hook_save;
 static int g_hook_writer;
 static int g_hook_view_show;
 static int g_hook_view_update;
+static int g_hook_badge_update;
+static int g_hook_player_arrived;
 static int g_hook_read_helper;
 static int g_immediate_hooks_ok;
 static int g_hook_error_stage;
@@ -143,6 +157,10 @@ static int g_edit_baseline_ready;
 static int g_view_show_hits;
 static int g_view_update_hits;
 static int g_commit_hits;
+static int g_badge_hits;
+static int g_badge_patches;
+static int g_player_arrived_hits;
+static int g_player_arrived_patches;
 static char g_last_written[PROFILE_NAME_MAX + 1];
 static unsigned int g_last_written_length;
 
@@ -213,6 +231,55 @@ static unsigned int normalize_name(const char *input, unsigned int input_len, ch
         for (j = 0; j < need; ++j) output[out_pos + j] = input[start + j];
         out_pos += need;
         start += need;
+    }
+    output[out_pos] = 0;
+    return out_pos;
+}
+
+/* Copy a player name with HOI4 colour codes removed. Internally the game
+ * stores a colour sequence as 0x11 + colour character (e.g. 0x11 '4' for
+ * blue); some text paths may also carry UTF-8 U+00A7 (C2 A7) + colour char. */
+static unsigned int strip_color_codes(const char *input, unsigned int input_len, char *output)
+{
+    unsigned int i = 0;
+    unsigned int out_pos = 0;
+    while (i < input_len) {
+        unsigned char c = (unsigned char)input[i];
+        if (c == 0x11u && i + 1 < input_len) {
+            i += 2;
+            continue;
+        }
+        if (c == 0xC2u && i + 2 < input_len &&
+            (unsigned char)input[i + 1] == 0xA7u) {
+            i += 3;
+            continue;
+        }
+        if (out_pos < PROFILE_NAME_MAX) output[out_pos++] = input[i];
+        ++i;
+    }
+    output[out_pos] = 0;
+    return out_pos;
+}
+
+/* Remove only the colour marker bytes but keep the following colour letter.
+ * Used as a fallback match when the lobby layer stripped control bytes only. */
+static unsigned int strip_color_markers_only(const char *input, unsigned int input_len, char *output)
+{
+    unsigned int i = 0;
+    unsigned int out_pos = 0;
+    while (i < input_len) {
+        unsigned char c = (unsigned char)input[i];
+        if (c == 0x11u) {
+            ++i;
+            continue;
+        }
+        if (c == 0xC2u && i + 1 < input_len &&
+            (unsigned char)input[i + 1] == 0xA7u) {
+            i += 2;
+            continue;
+        }
+        if (out_pos < PROFILE_NAME_MAX) output[out_pos++] = input[i];
+        ++i;
     }
     output[out_pos] = 0;
     return out_pos;
@@ -610,6 +677,76 @@ void hoi4pn_view_update_handler(void *view)
     }
 }
 
+/* Restore our saved coloured name into a std::string slot when the string
+ * currently holds the same name with colour codes removed (the lobby/network
+ * path strips 0x11 colour sequences). Returns 1 when the name was replaced. */
+static int restore_colored_name_string(void *string_object)
+{
+    char plain_value[PROFILE_NAME_MAX + 1];
+    char plain_profile[PROFILE_NAME_MAX + 1];
+    char marker_value[PROFILE_NAME_MAX + 1];
+    char marker_profile[PROFILE_NAME_MAX + 1];
+    const char *object = (const char *)string_object;
+    const char *data;
+    SIZE_T length;
+    SIZE_T capacity;
+    unsigned int value_len;
+    unsigned int profile_len;
+    unsigned int marker_value_len;
+    unsigned int marker_profile_len;
+
+    if (!object || g_profile_length == 0) return 0;
+    length = *(const SIZE_T *)(object + 0x10);
+    capacity = *(const SIZE_T *)(object + 0x18);
+    if (length == 0 || length > PROFILE_NAME_MAX * 2) return 0;
+    data = (capacity <= 0xF) ? object : *(const char *const *)object;
+    if (bytes_equal(data, (unsigned int)length, g_profile_name, g_profile_length)) return 0;
+
+    profile_len = strip_color_codes(g_profile_name, g_profile_length, plain_profile);
+    value_len = strip_color_codes(data, (unsigned int)length, plain_value);
+    if (profile_len != 0 && value_len == profile_len &&
+        bytes_equal(plain_value, value_len, plain_profile, profile_len)) {
+        call_std_string_assign(string_object, g_profile_name, g_profile_length);
+        return 1;
+    }
+
+    marker_profile_len = strip_color_markers_only(g_profile_name, g_profile_length, marker_profile);
+    marker_value_len = strip_color_markers_only(data, (unsigned int)length, marker_value);
+    if (marker_profile_len == 0 || marker_value_len != marker_profile_len) return 0;
+    if (!bytes_equal(marker_value, marker_value_len, marker_profile, marker_profile_len)) return 0;
+    call_std_string_assign(string_object, g_profile_name, g_profile_length);
+    return 1;
+}
+
+/* Runs before the profile badge update (0x1c4e740). The lobby entry name is
+ * copied from network player data, which has lost the 0x11 colour markers, so
+ * the in-room badge would draw our coloured name in the default white. If the
+ * badge name equals our saved name with colour codes stripped, put the saved
+ * coloured name back into badge+0x5e8 before the original update renders it. */
+void hoi4pn_badge_update_handler(void *badge, void *source)
+{
+    (void)source;
+    if (!badge) return;
+    ensure_profile_loaded();
+    ++g_badge_hits;
+    if (restore_colored_name_string((char *)badge + 0x5e8)) ++g_badge_patches;
+}
+
+/* Runs before CPlayerLobby's player-arrived handler (0x1908320). The incoming
+ * player structure has its name std::string at +0x40; restoring our coloured
+ * name here also keeps the room chat arrival line and the entry tooltip in
+ * colour, not just the badge widget. */
+void hoi4pn_player_arrived_handler(void *listener, void *player_data)
+{
+    (void)listener;
+    if (!player_data) return;
+    ensure_profile_loaded();
+    ++g_player_arrived_hits;
+    if (restore_colored_name_string((char *)player_data + 0x40)) {
+        ++g_player_arrived_patches;
+    }
+}
+
 static void write_load_log(void)
 {
     static const unsigned char bom[3] = { 0xEF, 0xBB, 0xBF };
@@ -631,12 +768,24 @@ static void write_load_log(void)
     append_decimal(text, &length, sizeof(text), (DWORD)g_hook_view_update);
     append_text(text, &length, sizeof(text), " helper=");
     append_decimal(text, &length, sizeof(text), (DWORD)g_hook_read_helper);
+    append_text(text, &length, sizeof(text), " badge=");
+    append_decimal(text, &length, sizeof(text), (DWORD)g_hook_badge_update);
+    append_text(text, &length, sizeof(text), " arrived=");
+    append_decimal(text, &length, sizeof(text), (DWORD)g_hook_player_arrived);
     append_text(text, &length, sizeof(text), "\nview_hits show=");
     append_decimal(text, &length, sizeof(text), (DWORD)g_view_show_hits);
     append_text(text, &length, sizeof(text), " update=");
     append_decimal(text, &length, sizeof(text), (DWORD)g_view_update_hits);
     append_text(text, &length, sizeof(text), " commits=");
     append_decimal(text, &length, sizeof(text), (DWORD)g_commit_hits);
+    append_text(text, &length, sizeof(text), " badge_hits=");
+    append_decimal(text, &length, sizeof(text), (DWORD)g_badge_hits);
+    append_text(text, &length, sizeof(text), " badge_patches=");
+    append_decimal(text, &length, sizeof(text), (DWORD)g_badge_patches);
+    append_text(text, &length, sizeof(text), " arrived_hits=");
+    append_decimal(text, &length, sizeof(text), (DWORD)g_player_arrived_hits);
+    append_text(text, &length, sizeof(text), " arrived_patches=");
+    append_decimal(text, &length, sizeof(text), (DWORD)g_player_arrived_patches);
     if (g_hook_error_stage != 0) {
         append_text(text, &length, sizeof(text), " error_stage=");
         append_decimal(text, &length, sizeof(text), (DWORD)g_hook_error_stage);
@@ -723,12 +872,16 @@ void hoi4pn_save_handler(void *app, void *writer);
 int hoi4pn_writer_handler(void *writer, DWORD token, void *string_object, void *arg4);
 void hoi4pn_view_show_handler(void *view);
 void hoi4pn_view_update_handler(void *view);
+void hoi4pn_badge_update_handler(void *badge, void *source);
+void hoi4pn_player_arrived_handler(void *listener, void *player_data);
 
 void *hoi4pn_tramp_dispatch;
 void *hoi4pn_tramp_save_settings;
 void *hoi4pn_tramp_writer;
 void *hoi4pn_tramp_view_show;
 void *hoi4pn_tramp_view_update;
+void *hoi4pn_tramp_badge_update;
+void *hoi4pn_tramp_player_arrived;
 
 __attribute__((naked, used)) static void hook_dispatch(void)
 {
@@ -837,6 +990,44 @@ __attribute__((naked, used)) static void hook_view_update(void)
     );
 }
 
+__attribute__((naked, used)) static void hook_badge_update(void)
+{
+    __asm__ volatile(
+        "subq $0x58, %rsp\n\t"
+        "movq %rcx, 0x20(%rsp)\n\t"
+        "movq %rdx, 0x28(%rsp)\n\t"
+        "movq %r8, 0x30(%rsp)\n\t"
+        "movq %r9, 0x38(%rsp)\n\t"
+        "call hoi4pn_badge_update_handler\n\t"
+        "movq 0x20(%rsp), %rcx\n\t"
+        "movq 0x28(%rsp), %rdx\n\t"
+        "movq 0x30(%rsp), %r8\n\t"
+        "movq 0x38(%rsp), %r9\n\t"
+        "addq $0x58, %rsp\n\t"
+        "movq hoi4pn_tramp_badge_update(%rip), %rax\n\t"
+        "jmp *%rax\n\t"
+    );
+}
+
+__attribute__((naked, used)) static void hook_player_arrived(void)
+{
+    __asm__ volatile(
+        "subq $0x58, %rsp\n\t"
+        "movq %rcx, 0x20(%rsp)\n\t"
+        "movq %rdx, 0x28(%rsp)\n\t"
+        "movq %r8, 0x30(%rsp)\n\t"
+        "movq %r9, 0x38(%rsp)\n\t"
+        "call hoi4pn_player_arrived_handler\n\t"
+        "movq 0x20(%rsp), %rcx\n\t"
+        "movq 0x28(%rsp), %rdx\n\t"
+        "movq 0x30(%rsp), %r8\n\t"
+        "movq 0x38(%rsp), %r9\n\t"
+        "addq $0x58, %rsp\n\t"
+        "movq hoi4pn_tramp_player_arrived(%rip), %rax\n\t"
+        "jmp *%rax\n\t"
+    );
+}
+
 /* Replacement for 0x2132c0: save the UTF-8 name, then assign to app+0x1a0. */
 static void *hook_setter(void *app, const void *name_object)
 {
@@ -922,6 +1113,14 @@ static void install_all_hooks(void)
         0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0x74,
         0x24, 0x18, 0x48, 0x89, 0x7C, 0x24, 0x20
     };
+    static const unsigned char pattern_badge_update[15] = {
+        0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0x6C,
+        0x24, 0x18, 0x48, 0x89, 0x74, 0x24, 0x20
+    };
+    static const unsigned char pattern_player_arrived[15] = {
+        0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74,
+        0x24, 0x10, 0x48, 0x89, 0x7C, 0x24, 0x18
+    };
     static const unsigned char pattern_read_helper[9] = {
         0x40, 0x53, 0x48, 0x83, 0xEC, 0x60, 0x48, 0x8B, 0xDA
     };
@@ -931,6 +1130,8 @@ static void install_all_hooks(void)
     unsigned char *writer;
     unsigned char *view_show;
     unsigned char *view_update;
+    unsigned char *badge_update;
+    unsigned char *player_arrived;
     unsigned char *read_helper;
 
     if (!g_base) {
@@ -945,6 +1146,8 @@ static void install_all_hooks(void)
     writer = g_base + IMAGE_BASE_RVA_STRING_WRITER;
     view_show = g_base + IMAGE_BASE_RVA_VIEW_SHOW;
     view_update = g_base + IMAGE_BASE_RVA_VIEW_UPDATE;
+    badge_update = g_base + IMAGE_BASE_RVA_BADGE_UPDATE;
+    player_arrived = g_base + IMAGE_BASE_RVA_PLAYER_ARRIVED;
     read_helper = g_base + IMAGE_BASE_RVA_READ_PLAYERNAME;
 
     if (pattern_matches(dispatch, pattern_dispatch, 16)) {
@@ -1032,6 +1235,34 @@ static void install_all_hooks(void)
         }
     } else if (g_hook_error_stage == 0) {
         g_hook_error_stage = 14;
+    }
+
+    if (pattern_matches(badge_update, pattern_badge_update, 15)) {
+        g_tramp_badge_update = build_trampoline(badge_update, 15);
+        if (g_tramp_badge_update &&
+            patch_jump(badge_update, (void *)hook_badge_update, 15)) {
+            hoi4pn_tramp_badge_update = (void *)g_tramp_badge_update;
+            g_hook_badge_update = 1;
+        } else {
+            g_hook_error_stage = 15;
+            g_hook_error_code = GetLastError();
+        }
+    } else if (g_hook_error_stage == 0) {
+        g_hook_error_stage = 16;
+    }
+
+    if (pattern_matches(player_arrived, pattern_player_arrived, 15)) {
+        g_tramp_player_arrived = build_trampoline(player_arrived, 15);
+        if (g_tramp_player_arrived &&
+            patch_jump(player_arrived, (void *)hook_player_arrived, 15)) {
+            hoi4pn_tramp_player_arrived = (void *)g_tramp_player_arrived;
+            g_hook_player_arrived = 1;
+        } else {
+            g_hook_error_stage = 17;
+            g_hook_error_code = GetLastError();
+        }
+    } else if (g_hook_error_stage == 0) {
+        g_hook_error_stage = 18;
     }
 
     g_immediate_hooks_ok = (g_hook_read_helper && g_hook_view_show && g_hook_view_update);

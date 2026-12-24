@@ -10,6 +10,7 @@ A lightweight client-side DLL plugin for *Hearts of Iron IV*. It takes over the 
 
 - **Chinese name persistence**: Changes made in-game are written to a standalone file immediately, so Chinese names remain intact after restarting the game.
 - **Multi-color name support**: Supports multi-color player names; colors and text are preserved normally after restarting, without garbling.
+- **Color preserved in rooms**: Entering a room no longer turns the colored name white in the player list or arrival message.
 - **Multilingual support**: Stored as-is in UTF-8 BOM. Chinese and Japanese player names have both been tested and remain intact after restart.
 - **Instant rename effect**: After changing the player name on the multiplayer page, returning to the main menu and entering multiplayer again shows the new name immediately, without creating and leaving a room.
 - **Automatic initialization**: Creates the data directory and file on first launch; the default player name is `player`.
@@ -21,7 +22,7 @@ A lightweight client-side DLL plugin for *Hearts of Iron IV*. It takes over the 
 
 ## Known Issues
 
-- v1.1.0 fixes the issue where renaming in multiplayer required creating a room and leaving it before the new name took effect. If you still see the old behavior, make sure you are using v1.1.0 or newer.
+- v1.1.1 fixes the issue where a colored name shown in the multiplayer menu turned white after entering a room. If you still see the old behavior, make sure you are using v1.1.1 or newer.
 
 ## Installation
 
@@ -101,10 +102,10 @@ This plugin takes over the flow through 6 hook points:
 2. Check `plugins\hoi4_player_name\hoi4_player_name.log` and confirm:
 
 ```text
-hooks dispatch=1 setter=1 save=1 writer=1 show=1 update=1 helper=1
+hooks dispatch=1 setter=1 save=1 writer=1 show=1 update=1 helper=1 badge=1 arrived=1
 ```
 
-All seven values must be `1` for every hook to be installed. If there is an `error_stage`, the current `hoi4.exe` version or function prologue does not match. The log's `view_hits show=... update=... commits=...` counters confirm that the multiplayer page show/update hooks are actually being hit.
+The original seven values plus the new `badge` and `arrived` values must all be `1` for every hook to be installed. If there is an `error_stage`, the current `hoi4.exe` version or function prologue does not match. The log's `view_hits show=... update=... commits=...` counters confirm that the multiplayer page show/update hooks are actually being hit.
 
 3. Check whether fullscreen optimizations are enabled for `hoi4.exe`; if so, the game may not load `version.dll` from the game root. Right-click `hoi4.exe` → Properties → Compatibility → check "Disable fullscreen optimizations" → OK.
 4. If you use `hoi4-plugin-doctor`, you can also check the status text in its "Plugin Status" panel.
@@ -203,6 +204,12 @@ hoi4-player-name/
 ```
 
 ## Changelog
+
+### v1.1.1
+
+- Fixed colored names becoming white in the in-room player list after entering a room from the multiplayer menu.
+- Added hooks `0x1908320` (player-arrived handler) and `0x1c4e740` (profile badge update) to restore the full colored name after the lobby/network layer strips `0x11` color codes.
+- Added `badge` / `arrived` hook status and `badge_hits` / `arrived_hits` counters to the log.
 
 ### v1.1.0
 

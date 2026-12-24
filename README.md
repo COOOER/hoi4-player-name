@@ -10,6 +10,7 @@
 
 - **中文名持久化**：游戏内修改玩家名后立即写入独立文件，重启游戏继续显示中文。
 - **多颜色名支持**：支持多颜色玩家名，重启游戏后颜色与名字正常保留，不会乱码。
+- **房间内颜色保持**：进入房间后，玩家列表与到达消息中的彩色玩家名不再被网络层去色成白字。
 - **多语言支持**：以 UTF-8 BOM 原样保存，实测中文、日文玩家名重启后均不会乱码。
 - **改名即时生效**：多人联机页面修改玩家名后，直接返回主菜单再进入多人联机页面也会显示新名字，无需创建房间再退出。
 - **自动初始化**：首次启动自动创建数据目录和文件，默认玩家名为 `player`。
@@ -20,7 +21,7 @@
 - **状态可查询**：导出 `Hoi4Plugin_GetStatus`，可被 `hoi4-plugin-doctor`（插件状态）读取。
 
 ## 已知问题
-- v1.1.0 已修复“多人联机改名后需要创建房间再退出才生效”的问题；如仍遇到旧行为，请确认使用的是 v1.1.0 或更新版本。
+- v1.1.1 已修复“多人联机菜单里名字是彩色，进入房间后变成白字”的问题；如仍遇到旧行为，请确认使用的是 v1.1.1 或更新版本。
 
 ## 安装
 
@@ -100,10 +101,10 @@ HOI4 原版会把联机玩家名保存在 `settings.txt` 的 `lastplayer` 项。
 2. 查看 `plugins\hoi4_player_name\hoi4_player_name.log`，确认：
 
 ```text
-hooks dispatch=1 setter=1 save=1 writer=1 show=1 update=1 helper=1
+hooks dispatch=1 setter=1 save=1 writer=1 show=1 update=1 helper=1 badge=1 arrived=1
 ```
 
-七项都是 `1` 才表示 Hook 全部安装成功；如果有 `error_stage`，说明当前 `hoi4.exe` 版本不匹配或入口字节不一致。日志中的 `view_hits show=... update=... commits=...` 可用来确认多人联机页面显示/更新 Hook 已经实际命中。
+原有七项以及新增的 `badge`、`arrived` 都是 `1` 才表示 Hook 全部安装成功；如果有 `error_stage`，说明当前 `hoi4.exe` 版本不匹配或入口字节不一致。日志中的 `view_hits show=... update=... commits=...` 可用来确认多人联机页面显示/更新 Hook 已经实际命中。
 
 3. 检查 `hoi4.exe` 是否启用了全屏优化；启用后游戏可能不读取游戏根目录的 `version.dll`。请右键 `hoi4.exe` → 属性 → 兼容性 → 勾选“禁用全屏优化” → 确定。
 4. 如果正在使用 `hoi4-plugin-doctor`，也可以直接查看“插件状态”面板中的状态文字。
@@ -178,6 +179,8 @@ zig cc -target x86_64-windows-gnu -O2 -shared -nostdlib -fno-builtin \
 | `0x254fec0` | 设置字符串 writer：遇到 token `0x280e` 直接跳过，不再写入 `settings.txt` |
 | `0x1d7d2f0` | 多人联机页面 OnShow：显示前把插件保存的名字写入 `model+0x1b0`，保证输入框回显最新名字 |
 | `0x1d7d5b0` | 多人联机页面更新：读取 `playername` 输入框文本，变化时立即提交到 `model+0x1b0`、`app+0x1a0` 和插件文件 |
+| `0x1908320` | 房间玩家到达处理：若网络传入的名字与保存名一致但颜色码被剥离，则恢复完整彩色名字 |
+| `0x1c4e740` | 房间玩家条目徽章更新：兜底恢复玩家名颜色，避免条目文本以默认白字渲染 |
 
 - ImageBase 随 ASLR 变化，插件通过 `GetModuleHandleW(NULL)` + RVA 定位。
 - 读取 `playername` 输入框文本使用 `0x1d7c560`（入口字节同样校验），临时字符串按游戏自身释放函数回收。
@@ -202,6 +205,12 @@ hoi4-player-name/
 ```
 
 ## 更新日志
+
+### v1.1.1
+
+- 修复多人联机菜单中名字为彩色、进入房间后玩家列表名字变白字的问题。
+- 新增 Hook `0x1908320`（玩家到达处理）与 `0x1c4e740`（房间玩家条目徽章更新），在网络层剥离 `0x11` 颜色码后恢复完整彩色名字。
+- 日志补充 `badge` / `arrived` Hook 状态，以及 `badge_hits` / `arrived_hits` 命中与恢复计数。
 
 ### v1.1.0
 
