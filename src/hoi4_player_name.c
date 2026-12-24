@@ -91,6 +91,7 @@ typedef unsigned long long SIZE_T;
 #define PROFILE_FILE_NAME L"hoi4_player_name.txt"
 #define PROFILE_TEMP_NAME L"hoi4_player_name.tmp"
 #define LOG_FILE_NAME L"hoi4_player_name.log"
+#define CONFIG_FILE_NAME L"config.txt"
 
 __declspec(dllimport) BOOL DisableThreadLibraryCalls(HMODULE);
 __declspec(dllimport) HMODULE GetModuleHandleW(const WCHAR *);
@@ -132,6 +133,7 @@ static WCHAR g_dir_path[600];
 static WCHAR g_data_path[600];
 static WCHAR g_temp_path[620];
 static WCHAR g_log_path[620];
+static WCHAR g_config_path[620];
 
 static AssignFn g_assign_fn;
 static void *g_tramp_dispatch;
@@ -148,6 +150,8 @@ static void write_load_log(void);
 
 static int g_loaded;
 static int g_initialized;
+static int g_config_loaded;
+static int g_career_mode = 1; /* 1 = follow multiplayer name, 0 = vanilla Steam persona */
 static int g_hook_dispatch;
 static int g_hook_setter;
 static int g_hook_save;
@@ -390,6 +394,11 @@ static int init_paths(HMODULE module)
     g_log_path[0] = 0;
     append_wide(g_log_path, &length, 620, g_dir_path);
     append_wide(g_log_path, &length, 620, LOG_FILE_NAME);
+
+    length = 0;
+    g_config_path[0] = 0;
+    append_wide(g_config_path, &length, 620, g_dir_path);
+    append_wide(g_config_path, &length, 620, CONFIG_FILE_NAME);
     CreateDirectoryW(g_dir_path, 0);
     return 1;
 }
@@ -493,6 +502,135 @@ static unsigned int read_profile(char *output)
 
     if (read >= 3 && buffer[0] == 0xEF && buffer[1] == 0xBB && buffer[2] == 0xBF) start = 3;
     return normalize_name((const char *)buffer + start, read - start, output);
+}
+
+static int ascii_equal_ci(const char *value, unsigned int len, const char *literal)
+{
+    unsigned int i;
+    for (i = 0; literal[i] != 0; ++i) {
+        unsigned char a;
+        unsigned char b;
+        if (i >= len) return 0;
+        a = (unsigned char)value[i];
+        b = (unsigned char)literal[i];
+        if (a >= 'A' && a <= 'Z') a = (unsigned char)(a + 32);
+        if (b >= 'A' && b <= 'Z') b = (unsigned char)(b + 32);
+        if (a != b) return 0;
+    }
+    return i == len;
+}
+
+static void create_default_config(void)
+{
+    static const unsigned char bom[3] = { 0xEF, 0xBB, 0xBF };
+    static const char content[] =
+        "# hoi4_player_name 配置文件\r\n"
+        "# 修改后重启游戏生效。\r\n"
+        "#\r\n"
+        "# career_name: 主菜单“生涯档案”显示的名字来源\r\n"
+        "#   multiplayer = 跟随多人联机保存的玩家名（默认，支持颜色）\r\n"
+        "#   vanilla     = 保持原版（Steam / steam_api64 昵称）\r\n"
+        "career_name=multiplayer\r\n";
+    HANDLE file;
+
+    CreateDirectoryW(g_dir_path, 0);
+    file = CreateFileW(g_config_path, GENERIC_WRITE, FILE_SHARE_READ, 0,
+                       CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+    if (file == INVALID_HANDLE_VALUE) return;
+    write_all(file, bom, 3);
+    write_all(file, content, (DWORD)(sizeof(content) - 1));
+    FlushFileBuffers(file);
+    CloseHandle(file);
+}
+
+/* Load plugins\hoi4_player_name\config.txt once at startup. Missing files get
+ * a documented default config; unknown values fall back to multiplayer. */
+static void load_career_config(void)
+{
+    HANDLE file;
+    unsigned char buffer[2048];
+    DWORD read = 0;
+    unsigned int i = 0;
+
+    if (g_config_loaded) return;
+    g_config_loaded = 1;
+    g_career_mode = 1;
+    CreateDirectoryW(g_dir_path, 0);
+
+    file = CreateFileW(g_config_path, GENERIC_READ,
+                       FILE_SHARE_READ | FILE_SHARE_WRITE | 4u, 0, OPEN_EXISTING,
+                       FILE_ATTRIBUTE_NORMAL, 0);
+    if (file == INVALID_HANDLE_VALUE) {
+        create_default_config();
+        return;
+    }
+    if (!ReadFile(file, buffer, (DWORD)sizeof(buffer), &read, 0)) read = 0;
+    CloseHandle(file);
+    if (read >= 3 && buffer[0] == 0xEF && buffer[1] == 0xBB && buffer[2] == 0xBF) i = 3;
+
+    while (i < read) {
+        unsigned int line_start;
+        unsigned int line_end;
+        unsigned int eq;
+        unsigned int key_start;
+        unsigned int key_end;
+        unsigned int value_start;
+        unsigned int value_end;
+
+        while (i < read && (buffer[i] == ' ' || buffer[i] == '\t' ||
+                            buffer[i] == '\r' || buffer[i] == '\n')) {
+            ++i;
+        }
+        line_start = i;
+        while (i < read && buffer[i] != '\r' && buffer[i] != '\n') ++i;
+        line_end = i;
+        while (i < read && (buffer[i] == '\r' || buffer[i] == '\n')) ++i;
+
+        while (line_end > line_start &&
+               (buffer[line_end - 1] == ' ' || buffer[line_end - 1] == '\t')) {
+            --line_end;
+        }
+        if (line_end == line_start) continue;
+        if (buffer[line_start] == '#' || buffer[line_start] == ';') continue;
+        if (line_start + 1 < line_end &&
+            buffer[line_start] == '/' && buffer[line_start + 1] == '/') continue;
+
+        eq = line_start;
+        while (eq < line_end && buffer[eq] != '=') ++eq;
+        if (eq == line_end) continue;
+
+        key_start = line_start;
+        key_end = eq;
+        while (key_start < key_end &&
+               (buffer[key_start] == ' ' || buffer[key_start] == '\t')) {
+            ++key_start;
+        }
+        while (key_end > key_start &&
+               (buffer[key_end - 1] == ' ' || buffer[key_end - 1] == '\t')) {
+            --key_end;
+        }
+        value_start = eq + 1;
+        while (value_start < line_end &&
+               (buffer[value_start] == ' ' || buffer[value_start] == '\t')) {
+            ++value_start;
+        }
+        value_end = line_end;
+        while (value_end > value_start &&
+               (buffer[value_end - 1] == ' ' || buffer[value_end - 1] == '\t')) {
+            --value_end;
+        }
+
+        if (ascii_equal_ci((const char *)buffer + key_start, key_end - key_start,
+                           "career_name")) {
+            if (ascii_equal_ci((const char *)buffer + value_start,
+                               value_end - value_start, "vanilla")) {
+                g_career_mode = 0;
+            } else if (ascii_equal_ci((const char *)buffer + value_start,
+                                      value_end - value_start, "multiplayer")) {
+                g_career_mode = 1;
+            }
+        }
+    }
 }
 
 static void ensure_profile_loaded(void)
@@ -778,9 +916,10 @@ void hoi4pn_career_update_handler(void *view)
     SIZE_T capacity;
 
     if (!view) return;
-    ensure_profile_loaded();
     ++g_career_update_hits;
     if (g_career_update_hits == 1) write_load_log();
+    if (!g_career_mode) return; /* config.txt: career_name=vanilla */
+    ensure_profile_loaded();
     if (g_profile_length == 0) return;
 
     slot = (char *)view + CAREER_NAME_OFFSET;
@@ -847,6 +986,8 @@ static void write_load_log(void)
     append_decimal(text, &length, sizeof(text), (DWORD)g_hook_career_view_init);
     append_text(text, &length, sizeof(text), " career=");
     append_decimal(text, &length, sizeof(text), (DWORD)g_hook_career_update);
+    append_text(text, &length, sizeof(text), " career_mode=");
+    append_text(text, &length, sizeof(text), g_career_mode ? "multiplayer" : "vanilla");
     append_text(text, &length, sizeof(text), "\nview_hits show=");
     append_decimal(text, &length, sizeof(text), (DWORD)g_view_show_hits);
     append_text(text, &length, sizeof(text), " update=");
@@ -1473,6 +1614,7 @@ BOOL DllMain(HINSTANCE module, DWORD reason, LPVOID reserved)
         g_loaded = 1;
         g_base = (unsigned char *)GetModuleHandleW(0);
         init_paths(module);
+        load_career_config();
         install_all_hooks();
         write_load_log();
     }
