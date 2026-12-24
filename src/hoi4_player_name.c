@@ -91,7 +91,7 @@ typedef unsigned long long SIZE_T;
 #define PROFILE_FILE_NAME L"hoi4_player_name.txt"
 #define PROFILE_TEMP_NAME L"hoi4_player_name.tmp"
 #define LOG_FILE_NAME L"hoi4_player_name.log"
-#define CONFIG_FILE_NAME L"config.ini"
+#define CONFIG_FILE_NAME L"hoi4_player_name.ini"
 
 __declspec(dllimport) BOOL DisableThreadLibraryCalls(HMODULE);
 __declspec(dllimport) HMODULE GetModuleHandleW(const WCHAR *);
@@ -151,7 +151,7 @@ static void write_load_log(void);
 static int g_loaded;
 static int g_initialized;
 static int g_config_loaded;
-static int g_career_mode = 1; /* config.ini career_name: 1 = yes (follow multiplayer), 0 = no (vanilla) */
+static int g_career_mode = 1; /* hoi4_player_name.ini career_name: 1 = yes (follow multiplayer), 0 = no (vanilla) */
 static int g_hook_dispatch;
 static int g_hook_setter;
 static int g_hook_save;
@@ -544,7 +544,7 @@ static void create_default_config(void)
     CloseHandle(file);
 }
 
-/* Load plugins\hoi4_player_name\config.ini once at startup. Missing files get
+/* Load plugins\hoi4_player_name\hoi4_player_name.ini once at startup. Missing files get
  * a documented default config; unknown values fall back to career_name=yes. */
 static void load_career_config(void)
 {
@@ -919,7 +919,7 @@ void hoi4pn_career_update_handler(void *view)
     if (!view) return;
     ++g_career_update_hits;
     if (g_career_update_hits == 1) write_load_log();
-    if (!g_career_mode) return; /* config.ini: career_name=no */
+    if (!g_career_mode) return; /* hoi4_player_name.ini: career_name=no */
     ensure_profile_loaded();
     if (g_profile_length == 0) return;
 

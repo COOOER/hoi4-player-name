@@ -11,7 +11,7 @@
 - **中文名持久化**：游戏内修改玩家名后立即写入独立文件，重启游戏继续显示中文。
 - **多颜色名支持**：支持多颜色玩家名，重启游戏后颜色与名字正常保留，不会乱码。
 - **房间内颜色保持**：进入房间后，玩家列表与到达消息中的彩色玩家名不再被网络层去色成白字。
-- **生涯档案名字同步**：主菜单“生涯档案”卡片与档案窗口中的名字改为显示多人联机保存的玩家名（含颜色），不再显示 Steam/steam_api64 提供的昵称（如 `Noob`）；可在 `config.ini` 中切换回原版显示。
+- **生涯档案名字同步**：主菜单“生涯档案”卡片与档案窗口中的名字改为显示多人联机保存的玩家名（含颜色），不再显示 Steam/steam_api64 提供的昵称（如 `Noob`）；可在 `hoi4_player_name.ini` 中切换回原版显示。
 - **多语言支持**：以 UTF-8 BOM 原样保存，实测中文、日文玩家名重启后均不会乱码。
 - **改名即时生效**：多人联机页面修改玩家名后，直接返回主菜单再进入多人联机页面也会显示新名字，无需创建房间再退出。
 - **自动初始化**：首次启动自动创建数据目录和文件，默认玩家名为 `player`。
@@ -45,7 +45,7 @@
 
 ```text
 <游戏目录>\plugins\hoi4_player_name\hoi4_player_name.txt
-<游戏目录>\plugins\hoi4_player_name\config.ini
+<游戏目录>\plugins\hoi4_player_name\hoi4_player_name.ini
 ```
 
 玩家名文件默认内容为 `player`；配置文件默认 `career_name=yes`。
@@ -58,9 +58,9 @@
 - 名字最长支持 512 字节（UTF-8 编码后），超出部分会按完整 UTF-8 字符截断。
 - 想恢复默认名字：删除 `plugins\hoi4_player_name\hoi4_player_name.txt`，重启游戏，会自动重新生成 `player`。
 
-### 生涯档案名字开关（config.ini）
+### 生涯档案名字开关（hoi4_player_name.ini）
 
-首次启动会自动生成 `plugins\hoi4_player_name\config.ini`（UTF-8 带 BOM，`;` 开头为注释）：
+首次启动会自动生成 `plugins\hoi4_player_name\hoi4_player_name.ini`（UTF-8 带 BOM，`;` 开头为注释）：
 
 ```ini
 [hoi4_player_name]
@@ -70,14 +70,14 @@ career_name=yes
 - `career_name=yes`（默认）：主菜单“生涯档案”同步显示多人联机保存的玩家名，支持中文、日文与多颜色。
 - `career_name=no`：不修改生涯档案，保持原版显示 Steam / `steam_api64` 昵称（例如 `Noob`）。
 
-修改后需要**重启游戏**生效；键名和 `yes` / `no` 不区分大小写。删除 `config.ini` 后重启会自动重新生成并恢复默认的 `yes`。
+修改后需要**重启游戏**生效；键名和 `yes` / `no` 不区分大小写。删除 `hoi4_player_name.ini` 后重启会自动重新生成并恢复默认的 `yes`。
 
 ### 数据文件说明
 
 | 项目 | 位置 / 规则 |
 | --- | --- |
 | 玩家名文件 | `plugins\hoi4_player_name\hoi4_player_name.txt` |
-| 配置文件 | `plugins\hoi4_player_name\config.ini`；`career_name=yes`（默认，同步多人联机名）或 `no`（不修改，保持原版 Steam 昵称），修改后重启生效 |
+| 配置文件 | `plugins\hoi4_player_name\hoi4_player_name.ini`；`career_name=yes`（默认，同步多人联机名）或 `no`（不修改，保持原版 Steam 昵称），修改后重启生效 |
 | 文件编码 | UTF-8 带 BOM（`EF BB BF`），正文为玩家名，无多余换行 |
 | 默认名字 | `player`（文件不存在、为空或只有空白时自动创建） |
 | 改名保存 | 多人联机页面输入框变化时立即写入 `model+0x1b0`、`app+0x1a0` 和名字文件；联机资料写回 / 保存设置时也会写入，使用 `.tmp` + 原子替换 |
@@ -181,7 +181,7 @@ zig cc -target x86_64-windows-gnu -O2 -shared -nostdlib -fno-builtin \
 - **实机确认（2026-12-23）**：DLL 自动创建 `plugins\hoi4_player_name\`，日志写入其中；启动时正确加载已有中文名，`plugins\` 根目录不再生成新的名字文件或日志。
 - **即时改名实机验证（2026-12-23，DLL SHA256 `82f2729f239e60e1029e84d036ff3fed0302e25f54ac9b1f6655a34c1570b603`）**：日志显示 `dispatch=1 setter=1 save=1 writer=1 show=1 update=1 helper=1` 且 `view_hits show=1 update=105 commits=3`；在多人联机页面改名后直接点“返回”回主菜单，再进入多人联机页面，输入框显示新名字，中文名字重启后仍正常。
 - **多颜色名与日文验证**：实测多颜色玩家名与日文玩家名保存后重启游戏，颜色、日文文字均正常保留，不会变成乱码。
-- **配置开关实机验证（2026-12-24，v1.4.0 DLL SHA256 `fdb0c6ca4fecc3d81d2d6b6c7d70eed48d5ca2f7e19570b5a774bf17d3beec8f`）**：删除配置后启动会自动生成 UTF-8 BOM 的 `config.ini`，内容为 `[hoi4_player_name]` + `career_name=yes`，日志显示 `career_name=yes` 且 `career_patches=1`；将配置改为 `career_name=no` 并重启后，日志显示 `career_name=no`、`career_patches=0`，截图确认生涯档案恢复显示原版 Steam 昵称 `Noob`。
+- **配置开关实机验证（2026-12-24，v1.4.1 DLL SHA256 `b98f695f1d088cda2407056c0b01fc400397e6200ef408fe1080b600d188bbeb`）**：删除旧配置后启动会自动生成 UTF-8 BOM 的 `hoi4_player_name.ini`，内容为 `[hoi4_player_name]` + `career_name=yes`，日志显示 `career_name=yes` 且 `career_patches=1`。`career_name=no` 分支已在 v1.4.0 实机验证（`career_name=no`、`career_patches=0`，原版 Steam 昵称 `Noob`），v1.4.1 仅更改配置文件名。
 
 ## 技术细节（开发者）
 
@@ -226,6 +226,12 @@ hoi4-player-name/
 ```
 
 ## 更新日志
+
+### v1.4.1
+
+- 配置文件名由 `config.ini` 改为与 DLL 同名的 `plugins\hoi4_player_name\hoi4_player_name.ini`；旧的 `config.ini` 不再读取，升级后可删除。
+- 配置格式保持不变：`[hoi4_player_name]` 段，`career_name=yes|no`（默认 `yes`）。
+- 已实机验证：删除旧配置后首次启动自动生成 UTF-8 BOM 的 `hoi4_player_name.ini`，日志显示 `career_name=yes` 且 `career_patches=1`。
 
 ### v1.4.0
 
