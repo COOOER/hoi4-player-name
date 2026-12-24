@@ -11,7 +11,7 @@ A lightweight client-side DLL plugin for *Hearts of Iron IV*. It takes over the 
 - **Chinese name persistence**: Changes made in-game are written to a standalone file immediately, so Chinese names remain intact after restarting the game.
 - **Multi-color name support**: Supports multi-color player names; colors and text are preserved normally after restarting, without garbling.
 - **Color preserved in rooms**: Entering a room no longer turns the colored name white in the player list or arrival message.
-- **Career profile name sync**: The name on the main-menu Career Profile card and profile window now uses the saved multiplayer name (with colors), instead of the Steam/steam_api64 persona name such as `Noob`; this can be switched back to vanilla in `config.txt`.
+- **Career profile name sync**: The name on the main-menu Career Profile card and profile window now uses the saved multiplayer name (with colors), instead of the Steam/steam_api64 persona name such as `Noob`; this can be switched back to vanilla in `config.ini`.
 - **Multilingual support**: Stored as-is in UTF-8 BOM. Chinese and Japanese player names have both been tested and remain intact after restart.
 - **Instant rename effect**: After changing the player name on the multiplayer page, returning to the main menu and entering multiplayer again shows the new name immediately, without creating and leaving a room.
 - **Automatic initialization**: Creates the data directory and file on first launch; the default player name is `player`.
@@ -46,10 +46,10 @@ The game root directory must already have a working `version.dll` plugin loader 
 
 ```text
 <game directory>\plugins\hoi4_player_name\hoi4_player_name.txt
-<game directory>\plugins\hoi4_player_name\config.txt
+<game directory>\plugins\hoi4_player_name\config.ini
 ```
 
-The player name file defaults to `player`; the config file defaults to `career_name=multiplayer`.
+The player name file defaults to `player`; the config file defaults to `career_name=yes`.
 
 ## Usage
 
@@ -59,25 +59,26 @@ The player name file defaults to `player`; the config file defaults to `career_n
 - Names can be up to 512 bytes after UTF-8 encoding; anything longer is truncated at a complete UTF-8 character boundary.
 - To restore the default name, delete `plugins\hoi4_player_name\hoi4_player_name.txt` and restart the game. It will be recreated with `player`.
 
-### Career Profile Name Switch (config.txt)
+### Career Profile Name Switch (config.ini)
 
-On first launch the plugin creates `plugins\hoi4_player_name\config.txt` (UTF-8 with BOM; lines starting with `#` are comments):
+On first launch the plugin creates `plugins\hoi4_player_name\config.ini` (UTF-8 with BOM; lines starting with `;` are comments):
 
 ```ini
-career_name=multiplayer
+[hoi4_player_name]
+career_name=yes
 ```
 
-- `multiplayer` (default): the main-menu Career Profile shows the saved multiplayer player name, including Chinese, Japanese, and multi-color names.
-- `vanilla`: the Career Profile keeps the vanilla Steam / `steam_api64` persona name (for example `Noob`).
+- `career_name=yes` (default): the main-menu Career Profile syncs with the saved multiplayer player name, including Chinese, Japanese, and multi-color names.
+- `career_name=no`: leaves the Career Profile untouched and keeps the vanilla Steam / `steam_api64` persona name (for example `Noob`).
 
-**Restart the game** after editing. Keys and values are case-insensitive. Deleting `config.txt` and restarting recreates it with the default `multiplayer`.
+**Restart the game** after editing. Keys and `yes` / `no` values are case-insensitive. Deleting `config.ini` and restarting recreates it with the default `yes`.
 
 ### Data File Details
 
 | Item | Location / Rule |
 | --- | --- |
 | Player name file | `plugins\hoi4_player_name\hoi4_player_name.txt` |
-| Config file | `plugins\hoi4_player_name\config.txt`; `career_name=multiplayer` (default, follow multiplayer name) or `vanilla` (Steam persona name); restart to apply |
+| Config file | `plugins\hoi4_player_name\config.ini`; `career_name=yes` (default, sync multiplayer name) or `no` (leave vanilla Steam persona name); restart to apply |
 | File encoding | UTF-8 with BOM (`EF BB BF`); body is the player name with no extra line break |
 | Default name | `player` (created automatically if the file is missing, empty, or whitespace-only) |
 | Rename save | When the multiplayer name field changes, immediately writes `model+0x1b0`, `app+0x1a0`, and the name file; also saved when the multiplayer profile is written back or settings are saved, using `.tmp` + atomic replacement |
@@ -119,10 +120,10 @@ This plugin takes over the flow through 6 hook points:
 2. Check `plugins\hoi4_player_name\hoi4_player_name.log` and confirm:
 
 ```text
-hooks dispatch=1 setter=1 save=1 writer=1 show=1 update=1 helper=1 badge=1 arrived=1 career_view=1 career=1 career_mode=multiplayer
+hooks dispatch=1 setter=1 save=1 writer=1 show=1 update=1 helper=1 badge=1 arrived=1 career_view=1 career=1 career_name=yes
 ```
 
-The original seven values plus the new `badge`, `arrived`, `career_view`, and `career` values must all be `1` for every hook to be installed. If there is an `error_stage`, the current `hoi4.exe` version or function prologue does not match. `career_mode` reports the active Career Profile mode (`multiplayer` or `vanilla`). The log's `view_hits show=... update=... commits=...` counters confirm that the multiplayer page show/update hooks are hit; `career_inits`, `career_hits`, and `career_patches` confirm that the Career Profile name hook has run and written the saved name (`career_patches` stays `0` in `vanilla` mode).
+The original seven values plus the new `badge`, `arrived`, `career_view`, and `career` values must all be `1` for every hook to be installed. If there is an `error_stage`, the current `hoi4.exe` version or function prologue does not match. `career_name` reports the current config value (`yes` or `no`). The log's `view_hits show=... update=... commits=...` counters confirm that the multiplayer page show/update hooks are hit; `career_inits`, `career_hits`, and `career_patches` confirm that the Career Profile name hook has run and written the saved name (`career_patches` stays `0` when `career_name=no`).
 
 3. Check whether fullscreen optimizations are enabled for `hoi4.exe`; if so, the game may not load `version.dll` from the game root. Right-click `hoi4.exe` → Properties → Compatibility → check "Disable fullscreen optimizations" → OK.
 4. If you use `hoi4-plugin-doctor`, you can also check the status text in its "Plugin Status" panel.
@@ -181,7 +182,7 @@ zig cc -target x86_64-windows-gnu -O2 -shared -nostdlib -fno-builtin \
 - **Real-game confirmation (2026-12-23)**: The DLL automatically creates `plugins\hoi4_player_name\`, writes logs there, loads the existing Chinese name correctly at startup, and no longer creates a new name file or log directly under `plugins\`.
 - **Instant rename real-game test (2026-12-23, DLL SHA256 `82f2729f239e60e1029e84d036ff3fed0302e25f54ac9b1f6655a34c1570b603`)**: Log shows `dispatch=1 setter=1 save=1 writer=1 show=1 update=1 helper=1` and `view_hits show=1 update=105 commits=3`; after renaming on the multiplayer page and clicking Back to the main menu, then reopening multiplayer, the input box shows the new name, and the Chinese name remains intact after restart.
 - **Multi-color and Japanese verification**: Multi-color and Japanese player names were tested in-game; after saving and restarting, both the colors and Japanese text remain intact without garbling.
-- **Config switch real-game test (2026-12-24, v1.3.0 DLL SHA256 `343bc1de641f38c87a235fa2562ae0f56f56e5322828b3ce634a5b511e04e570`)**: After deleting `config.txt`, launch recreated the default UTF-8 BOM config, the log showed `career_mode=multiplayer` and `career_patches=1`, and the Career Profile showed the saved colored multiplayer name. After setting `career_name=vanilla` and restarting, the log showed `career_mode=vanilla` and `career_patches=0`, and the Career Profile returned to the vanilla Steam persona name `Noob`.
+- **Config switch real-game test (2026-12-24, v1.4.0 DLL SHA256 `fdb0c6ca4fecc3d81d2d6b6c7d70eed48d5ca2f7e19570b5a774bf17d3beec8f`)**: With the config removed, launch generated an UTF-8 BOM `config.ini` containing `[hoi4_player_name]` and `career_name=yes`; the log showed `career_name=yes` and `career_patches=1`. After setting `career_name=no` and restarting, the log showed `career_name=no` and `career_patches=0`, and a screenshot confirmed the Career Profile returned to the vanilla Steam persona name `Noob`.
 
 ## Technical Details (Developers)
 
@@ -226,6 +227,13 @@ hoi4-player-name/
 ```
 
 ## Changelog
+
+### v1.4.0
+
+- Changed the config file from `config.txt` to the standard INI file `plugins\hoi4_player_name\config.ini` with a `[hoi4_player_name]` section; the old `config.txt` is no longer read and can be deleted after upgrading.
+- Changed the Career Profile switch to `career_name=yes|no`: default `yes` syncs the saved multiplayer player name; `no` leaves it untouched and keeps the vanilla Steam persona name.
+- Changed the log field from `career_mode=multiplayer|vanilla` to `career_name=yes|no`.
+- Verified in-game: automatic `config.ini` generation, default `yes` sync, and `no` restoring `Noob`.
 
 ### v1.3.0
 

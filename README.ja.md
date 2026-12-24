@@ -11,7 +11,7 @@
 - **中国語名の永続化**：ゲーム内でプレイヤー名を変更するとすぐに独立ファイルへ書き込まれ、再起動後も中国語のまま表示されます。
 - **多色名に対応**：多色のプレイヤー名に対応し、再起動後も色と名前がそのまま保持され、文字化けしません。
 - **ルーム内でも色を維持**：ルーム入室後も、プレイヤー一覧や入室メッセージの色付き名が白文字に化けなくなりました。
-- **キャリアプロフィール名の同期**：メインメニューの「キャリアプロフィール」カードとウィンドウ内の名前を、Steam/steam_api64 のペルソナ名（`Noob` など）ではなく、保存したマルチプレイプレイヤー名（色付きを含む）で表示します。`config.txt` でバニラ表示へ切り替えられます。
+- **キャリアプロフィール名の同期**：メインメニューの「キャリアプロフィール」カードとウィンドウ内の名前を、Steam/steam_api64 のペルソナ名（`Noob` など）ではなく、保存したマルチプレイプレイヤー名（色付きを含む）で表示します。`config.ini` でバニラ表示へ切り替えられます。
 - **多言語に対応**：UTF-8 BOM のまま保存します。中国語・日本語のプレイヤー名ともに再起動後も文字化けしないことを実機で確認済みです。
 - **改名が即時反映**：マルチプレイ画面で名前を変更したあと、メインメニューへ戻って再度マルチプレイに入っても新しい名前が表示されます。ルームを作成して退出する必要はありません。
 - **自動初期化**：初回起動時にデータディレクトリとファイルを自動作成します。デフォルト名は `player` です。
@@ -46,10 +46,10 @@
 
 ```text
 <ゲームディレクトリ>\plugins\hoi4_player_name\hoi4_player_name.txt
-<ゲームディレクトリ>\plugins\hoi4_player_name\config.txt
+<ゲームディレクトリ>\plugins\hoi4_player_name\config.ini
 ```
 
-プレイヤー名ファイルのデフォルトは `player`、設定ファイルのデフォルトは `career_name=multiplayer` です。
+プレイヤー名ファイルのデフォルトは `player`、設定ファイルのデフォルトは `career_name=yes` です。
 
 ## 使い方
 
@@ -59,25 +59,26 @@
 - 名前は UTF-8 エンコード後で最大 512 バイトまで対応します。超えた部分は完全な UTF-8 文字単位で切り捨てられます。
 - デフォルト名に戻すには、`plugins\hoi4_player_name\hoi4_player_name.txt` を削除してゲームを再起動します。`player` で自動再作成されます。
 
-### キャリアプロフィール名の切り替え（config.txt）
+### キャリアプロフィール名の切り替え（config.ini）
 
-初回起動時に `plugins\hoi4_player_name\config.txt`（UTF-8 BOM 付き、`#` で始まる行はコメント）が自動生成されます：
+初回起動時に `plugins\hoi4_player_name\config.ini`（UTF-8 BOM 付き、`;` で始まる行はコメント）が自動生成されます：
 
 ```ini
-career_name=multiplayer
+[hoi4_player_name]
+career_name=yes
 ```
 
-- `multiplayer`（デフォルト）：メインメニューの「キャリアプロフィール」に、保存したマルチプレイプレイヤー名（中国語・日本語・多色名を含む）を表示します。
-- `vanilla`：キャリアプロフィールをバニラのままにし、Steam / `steam_api64` のペルソナ名（例：`Noob`）を表示します。
+- `career_name=yes`（デフォルト）：メインメニューの「キャリアプロフィール」に、保存したマルチプレイプレイヤー名（中国語・日本語・多色名を含む）を同期表示します。
+- `career_name=no`：キャリアプロフィールを変更せず、バニラの Steam / `steam_api64` ペルソナ名（例：`Noob`）のままにします。
 
-変更後は**ゲームを再起動**してください。キー名と値は大文字・小文字を区別しません。`config.txt` を削除して再起動すると、デフォルトの `multiplayer` で自動再生成されます。
+変更後は**ゲームを再起動**してください。キー名と `yes` / `no` は大文字・小文字を区別しません。`config.ini` を削除して再起動すると、デフォルトの `yes` で自動再生成されます。
 
 ### データファイルの詳細
 
 | 項目 | 場所 / 仕様 |
 | --- | --- |
 | プレイヤー名ファイル | `plugins\hoi4_player_name\hoi4_player_name.txt` |
-| 設定ファイル | `plugins\hoi4_player_name\config.txt`；`career_name=multiplayer`（デフォルト、マルチ名に追従）または `vanilla`（Steam ペルソナ名）、変更後は再起動で反映 |
+| 設定ファイル | `plugins\hoi4_player_name\config.ini`；`career_name=yes`（デフォルト、マルチ名を同期）または `no`（変更せずバニラの Steam ペルソナ名を維持）、変更後は再起動で反映 |
 | ファイルエンコーディング | UTF-8（BOM 付き、`EF BB BF`）。本文はプレイヤー名のみで余分な改行なし |
 | デフォルト名 | `player`（ファイルが存在しない・空・空白のみの場合に自動作成） |
 | 改名時の保存 | マルチプレイ画面の入力欄が変化した時点で `model+0x1b0`、`app+0x1a0`、名前ファイルへ即時書き込み。マルチプレイプロフィールの書き戻しや設定保存時にも書き込み、`.tmp` + アトミック置換を使用 |
@@ -119,10 +120,10 @@ career_name=multiplayer
 2. `plugins\hoi4_player_name\hoi4_player_name.log` を確認し、次が記録されているか見ます：
 
 ```text
-hooks dispatch=1 setter=1 save=1 writer=1 show=1 update=1 helper=1 badge=1 arrived=1 career_view=1 career=1 career_mode=multiplayer
+hooks dispatch=1 setter=1 save=1 writer=1 show=1 update=1 helper=1 badge=1 arrived=1 career_view=1 career=1 career_name=yes
 ```
 
-元の 7 項目と新しい `badge` / `arrived` / `career_view` / `career` のすべてが `1` ならフックがすべて正常に設置されています。`error_stage` がある場合は、現在の `hoi4.exe` のバージョンまたは先頭バイト列が一致していません。`career_mode` は現在有効なキャリアプロフィールモード（`multiplayer` または `vanilla`）です。ログの `view_hits show=... update=... commits=...` で、マルチプレイ画面の表示/更新フックが実際にヒットしているか確認できます。`career_inits` / `career_hits` / `career_patches` は、メインメニューのキャリアプロフィール名フックが動作し保存名を書き戻したか確認できます（`vanilla` モードでは `career_patches` は `0` のままです）。
+元の 7 項目と新しい `badge` / `arrived` / `career_view` / `career` のすべてが `1` ならフックがすべて正常に設置されています。`error_stage` がある場合は、現在の `hoi4.exe` のバージョンまたは先頭バイト列が一致していません。`career_name` は現在の設定値（`yes` または `no`）です。ログの `view_hits show=... update=... commits=...` で、マルチプレイ画面の表示/更新フックが実際にヒットしているか確認できます。`career_inits` / `career_hits` / `career_patches` は、メインメニューのキャリアプロフィール名フックが動作し保存名を書き戻したか確認できます（`career_name=no` では `career_patches` は `0` のままです）。
 
 3. `hoi4.exe` の全画面最適化が有効になっていないか確認してください。有効だとゲームがゲームルートの `version.dll` を読み込まないことがあります。`hoi4.exe` を右クリック → プロパティ → 互換性 → 「全画面最適化を無効にする」にチェック → OK。
 4. `hoi4-plugin-doctor` を使っている場合は、「プラグイン状態」パネルの状態テキストでも確認できます。
@@ -181,7 +182,7 @@ zig cc -target x86_64-windows-gnu -O2 -shared -nostdlib -fno-builtin \
 - **実機確認（2026-12-23）**：DLL が `plugins\hoi4_player_name\` を自動作成し、ログもそこへ出力。起動時に既存の中国語名を正しく読み込み、`plugins\` 直下に新しい名前ファイルやログを生成しなくなった。
 - **即時改名の実機検証（2026-12-23、DLL SHA256 `82f2729f239e60e1029e84d036ff3fed0302e25f54ac9b1f6655a34c1570b603`）**：ログに `dispatch=1 setter=1 save=1 writer=1 show=1 update=1 helper=1` および `view_hits show=1 update=105 commits=3` を確認。マルチプレイ画面で改名後、そのまま「戻る」でメインメニューへ行き、再度マルチプレイに入ると入力欄に新しい名前が表示され、中国語名も再起動後に正常のまま。
 - **多色名・日本語の検証**：多色プレイヤー名と日本語プレイヤー名を保存してゲームを再起動したところ、色と日本語の文字がともに正常に保持され、文字化けしなかった。
-- **設定切り替えの実機検証（2026-12-24、v1.3.0 DLL SHA256 `343bc1de641f38c87a235fa2562ae0f56f56e5322828b3ce634a5b511e04e570`）**：`config.txt` を削除して起動すると UTF-8 BOM 付きのデフォルト設定が自動生成され、ログは `career_mode=multiplayer`・`career_patches=1`、キャリアプロフィールには保存済みの色付きマルチプレイ名が表示されました。`career_name=vanilla` に変更して再起動すると、ログは `career_mode=vanilla`・`career_patches=0` となり、キャリアプロフィールはバニラの Steam ペルソナ名 `Noob` に戻りました。
+- **設定切り替えの実機検証（2026-12-24、v1.4.0 DLL SHA256 `fdb0c6ca4fecc3d81d2d6b6c7d70eed48d5ca2f7e19570b5a774bf17d3beec8f`）**：設定を削除して起動すると UTF-8 BOM 付きの `config.ini`（`[hoi4_player_name]` + `career_name=yes`）が自動生成され、ログは `career_name=yes`・`career_patches=1`。`career_name=no` に変更して再起動すると、ログは `career_name=no`・`career_patches=0` となり、スクリーンショットでキャリアプロフィールがバニラの Steam ペルソナ名 `Noob` に戻ることを確認しました。
 
 ## 技術詳細（開発者向け）
 
@@ -226,6 +227,13 @@ hoi4-player-name/
 ```
 
 ## 更新履歴
+
+### v1.4.0
+
+- 設定ファイルを `config.txt` から標準 INI 形式の `plugins\hoi4_player_name\config.ini`（`[hoi4_player_name]` セクション）へ変更しました。旧 `config.txt` は読み込まれないため、アップグレード後は削除できます。
+- キャリアプロフィール名の切り替えを `career_name=yes|no` に変更しました。デフォルトの `yes` は保存済みマルチプレイ名を同期し、`no` は変更せずバニラの Steam ペルソナ名を維持します。
+- ログ項目を `career_mode=multiplayer|vanilla` から `career_name=yes|no` に変更しました。
+- 実機で `config.ini` の自動生成、デフォルト `yes` の同期、`no` で `Noob` 表示に戻ることを確認しました。
 
 ### v1.3.0
 

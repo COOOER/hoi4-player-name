@@ -91,7 +91,7 @@ typedef unsigned long long SIZE_T;
 #define PROFILE_FILE_NAME L"hoi4_player_name.txt"
 #define PROFILE_TEMP_NAME L"hoi4_player_name.tmp"
 #define LOG_FILE_NAME L"hoi4_player_name.log"
-#define CONFIG_FILE_NAME L"config.txt"
+#define CONFIG_FILE_NAME L"config.ini"
 
 __declspec(dllimport) BOOL DisableThreadLibraryCalls(HMODULE);
 __declspec(dllimport) HMODULE GetModuleHandleW(const WCHAR *);
@@ -151,7 +151,7 @@ static void write_load_log(void);
 static int g_loaded;
 static int g_initialized;
 static int g_config_loaded;
-static int g_career_mode = 1; /* 1 = follow multiplayer name, 0 = vanilla Steam persona */
+static int g_career_mode = 1; /* config.ini career_name: 1 = yes (follow multiplayer), 0 = no (vanilla) */
 static int g_hook_dispatch;
 static int g_hook_setter;
 static int g_hook_save;
@@ -524,13 +524,14 @@ static void create_default_config(void)
 {
     static const unsigned char bom[3] = { 0xEF, 0xBB, 0xBF };
     static const char content[] =
-        "# hoi4_player_name 配置文件\r\n"
-        "# 修改后重启游戏生效。\r\n"
-        "#\r\n"
-        "# career_name: 主菜单“生涯档案”显示的名字来源\r\n"
-        "#   multiplayer = 跟随多人联机保存的玩家名（默认，支持颜色）\r\n"
-        "#   vanilla     = 保持原版（Steam / steam_api64 昵称）\r\n"
-        "career_name=multiplayer\r\n";
+        "; hoi4_player_name 配置文件\r\n"
+        "; 修改后重启游戏生效。\r\n"
+        ";\r\n"
+        "; career_name: 主菜单“生涯档案”是否跟随多人联机保存的玩家名\r\n"
+        ";   yes = 跟随多人联机名（默认，支持颜色）\r\n"
+        ";   no  = 不修改，保持原版（Steam / steam_api64 昵称）\r\n"
+        "[hoi4_player_name]\r\n"
+        "career_name=yes\r\n";
     HANDLE file;
 
     CreateDirectoryW(g_dir_path, 0);
@@ -543,8 +544,8 @@ static void create_default_config(void)
     CloseHandle(file);
 }
 
-/* Load plugins\hoi4_player_name\config.txt once at startup. Missing files get
- * a documented default config; unknown values fall back to multiplayer. */
+/* Load plugins\hoi4_player_name\config.ini once at startup. Missing files get
+ * a documented default config; unknown values fall back to career_name=yes. */
 static void load_career_config(void)
 {
     HANDLE file;
@@ -623,10 +624,10 @@ static void load_career_config(void)
         if (ascii_equal_ci((const char *)buffer + key_start, key_end - key_start,
                            "career_name")) {
             if (ascii_equal_ci((const char *)buffer + value_start,
-                               value_end - value_start, "vanilla")) {
+                               value_end - value_start, "no")) {
                 g_career_mode = 0;
             } else if (ascii_equal_ci((const char *)buffer + value_start,
-                                      value_end - value_start, "multiplayer")) {
+                                      value_end - value_start, "yes")) {
                 g_career_mode = 1;
             }
         }
@@ -918,7 +919,7 @@ void hoi4pn_career_update_handler(void *view)
     if (!view) return;
     ++g_career_update_hits;
     if (g_career_update_hits == 1) write_load_log();
-    if (!g_career_mode) return; /* config.txt: career_name=vanilla */
+    if (!g_career_mode) return; /* config.ini: career_name=no */
     ensure_profile_loaded();
     if (g_profile_length == 0) return;
 
@@ -986,8 +987,8 @@ static void write_load_log(void)
     append_decimal(text, &length, sizeof(text), (DWORD)g_hook_career_view_init);
     append_text(text, &length, sizeof(text), " career=");
     append_decimal(text, &length, sizeof(text), (DWORD)g_hook_career_update);
-    append_text(text, &length, sizeof(text), " career_mode=");
-    append_text(text, &length, sizeof(text), g_career_mode ? "multiplayer" : "vanilla");
+    append_text(text, &length, sizeof(text), " career_name=");
+    append_text(text, &length, sizeof(text), g_career_mode ? "yes" : "no");
     append_text(text, &length, sizeof(text), "\nview_hits show=");
     append_decimal(text, &length, sizeof(text), (DWORD)g_view_show_hits);
     append_text(text, &length, sizeof(text), " update=");
